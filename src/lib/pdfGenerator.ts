@@ -2003,6 +2003,7 @@ export interface VehicleDeliveryReceiptData {
   workflowRequirementOverrideId?: string;
   receiptNumber: string;
   date: string;
+  time?: string;
   workOrderNumber?: string;
   customerName: string;
   customerPhone?: string;
@@ -2034,17 +2035,20 @@ export interface VehicleDeliveryReceiptData {
   idPhotoDataUrl?: string;
 }
 
-export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData): string {
+export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData, language?: PdfDocumentLanguage): string {
   const s = getTemplateSettings();
+  const text = (ar: string, en: string) => pdfLanguageLabel(ar, en, language);
+  const label = (ar: string, en: string) => lbl(ar, en, language);
+  const section = (ar: string, en: string) => sectionTitle(ar, en, language);
   const recipientLabels: Record<string, string> = {
-    customer: "العميل / Customer",
-    owner: "المالك / Owner",
-    representative: "مندوب عن العميل / Representative",
-    driver: "سائق / Driver",
-    tow_truck: "سائق رافعة / Tow-truck Driver",
-    insurance_representative: "مندوب التأمين / Insurance Representative",
+    customer: text("العميل / Customer", "Customer"),
+    owner: text("المالك / Owner", "Owner"),
+    representative: text("مندوب عن العميل / Representative", "Representative"),
+    driver: text("سائق / Driver", "Driver"),
+    tow_truck: text("سائق رافعة / Tow-truck Driver", "Tow-truck Driver"),
+    insurance_representative: text("مندوب التأمين / Insurance Representative", "Insurance Representative"),
   };
-  const recipientType = recipientLabels[data.recipientType || "customer"] || data.recipientType || "العميل / Customer";
+  const recipientType = recipientLabels[data.recipientType || "customer"] || data.recipientType || recipientLabels.customer;
   const deliveryCompactStyles = `
     <style>
       .vehicle-delivery-page{padding:9mm 11mm 13mm!important;font-size:8.5px!important;line-height:1.28!important}
@@ -2061,60 +2065,61 @@ export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData):
     </style>`;
   const body = `${deliveryCompactStyles}<div class="page vehicle-delivery-page">
     ${s.showWatermark ? `<div class="watermark">${escapeHtml(s.companyNameEn)}</div>` : ''}
-    ${headerHtml(s, 'نموذج خروج وتسليم المركبة', 'VEHICLE EXIT & HANDOVER FORM', data.receiptNumber, data.date, 'background:linear-gradient(135deg,#059669,#047857);')}
+    ${headerHtml(s, 'نموذج خروج وتسليم المركبة', 'VEHICLE EXIT & HANDOVER FORM', data.receiptNumber, data.date, 'background:linear-gradient(135deg,#059669,#047857);', language)}
 
     <div style="background:#f0fdf4;border:1.5px solid #10b981;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:9px;line-height:1.45;">
-      <strong style="color:#047857;">إقرار الخروج والاستلام:</strong>
-      ${escapeHtml(data.declarationAr || 'أقرّ أنا الموقّع أدناه بأنني عاينت المركبة واستلمتها من الورشة بالحالة الموضحة.')}
-      <br/><span dir="ltr" style="display:block;text-align:left;color:#334155;margin-top:2px;">${escapeHtml(data.declarationEn || '')}</span>
-      ${data.workOrderNumber ? `<br/>أمر العمل المرجعي: <strong>${escapeHtml(data.workOrderNumber)}</strong>` : ''}
+      <strong style="color:#047857;">${text("إقرار الخروج والاستلام:", "Exit & handover declaration:")}</strong>
+      ${escapeHtml(language === "en" ? data.declarationEn || "I acknowledge that I received the vehicle in the condition stated." : data.declarationAr || "أقرّ أنا الموقّع أدناه بأنني عاينت المركبة واستلمتها من الورشة بالحالة الموضحة.")}
+      ${language !== "en" && data.declarationEn ? `<br/><span dir="ltr" style="display:block;text-align:left;color:#334155;margin-top:2px;">${escapeHtml(data.declarationEn)}</span>` : ""}
+      ${data.workOrderNumber ? `<br/>${text("أمر العمل المرجعي:", "Reference work order:")} <strong>${escapeHtml(data.workOrderNumber)}</strong>` : ""}
     </div>
 
-    ${data.workflowRequirementOverrideId ? `<div class="notes-box" style="border-color:#b7791f;background:#fffbeb;">${lbl('استثناء سير عمل موثق؛ الحقول والتواقيع غير المسجلة بقيت فارغة.', 'Documented workflow exception; unrecorded fields and signatures remain blank.')}</div>` : ''}
-    ${sectionTitle('بيانات المركبة', 'Vehicle Information')}
+    ${data.workflowRequirementOverrideId ? `<div class="notes-box" style="border-color:#b7791f;background:#fffbeb;">${label('استثناء سير عمل موثق؛ الحقول والتواقيع غير المسجلة بقيت فارغة.', 'Documented workflow exception; unrecorded fields and signatures remain blank.')}</div>` : ''}
+    ${section('بيانات المركبة', 'Vehicle Information')}
     <div class="info-grid">
-      <div class="info-row">${lbl('نوع المركبة:', 'Vehicle')}<span class="value">${escapeHtml(data.vehicleType)} ${escapeHtml(data.model || '')}</span></div>
-      <div class="info-row">${lbl('سنة الصنع:', 'Year')}<span class="value">${escapeHtml(data.year || '-')}</span></div>
-      <div class="info-row">${lbl('رقم اللوحة:', 'Plate')}<span class="value">${escapeHtml(data.plateNumber)}</span></div>
-      <div class="info-row">${lbl('رقم الهيكل:', 'VIN')}<span class="value">${escapeHtml(data.vin || '-')}</span></div>
-      <div class="info-row">${lbl('اللون:', 'Color')}<span class="value">${escapeHtml(data.color || '-')}</span></div>
-      <div class="info-row">${lbl('قراءة العداد عند التسليم:', 'Mileage Out')}<span class="value">${escapeHtml(data.mileageOut || '-')}</span></div>
-      <div class="info-row">${lbl('حالة المركبة عند الخروج:', 'Exit Condition')}<span class="value">${escapeHtml(data.vehicleCondition || 'تمت المعاينة / Inspected')}</span></div>
+      <div class="info-row">${label('نوع المركبة:', 'Vehicle')}<span class="value">${escapeHtml(data.vehicleType)} ${escapeHtml(data.model || '')}</span></div>
+      <div class="info-row">${label('سنة الصنع:', 'Year')}<span class="value">${escapeHtml(data.year || '-')}</span></div>
+      <div class="info-row">${label('رقم اللوحة:', 'Plate')}<span class="value">${escapeHtml(data.plateNumber)}</span></div>
+      <div class="info-row">${label('رقم الهيكل:', 'VIN')}<span class="value">${escapeHtml(data.vin || '-')}</span></div>
+      <div class="info-row">${label('اللون:', 'Color')}<span class="value">${escapeHtml(data.color || '-')}</span></div>
+      <div class="info-row">${label('قراءة العداد عند التسليم:', 'Mileage Out')}<span class="value">${escapeHtml(data.mileageOut || '-')}</span></div>
+      <div class="info-row">${label('حالة المركبة عند الخروج:', 'Exit Condition')}<span class="value">${escapeHtml(data.vehicleCondition || "—")}</span></div>
     </div>
 
-    ${sectionTitle('بيانات المستلم وعملية الخروج', 'Recipient & Exit Details')}
+    ${section('بيانات المستلم وعملية الخروج', 'Recipient & Exit Details')}
     <div class="info-grid">
-      <div class="info-row">${lbl('اسم العميل:', 'Customer Name')}<span class="value">${escapeHtml(data.customerName)}</span></div>
-      <div class="info-row">${lbl('هاتف العميل:', 'Phone')}<span class="value">${escapeHtml(data.customerPhone || '-')}</span></div>
-      <div class="info-row">${lbl('صفة المستلم:', 'Recipient Type')}<span class="value">${escapeHtml(recipientType)}</span></div>
-      <div class="info-row">${lbl('اسم المستلم:', 'Receiver')}<span class="value">${escapeHtml((data.receiverName ?? data.customerName) || '—')}</span></div>
-      <div class="info-row">${lbl('هاتف المستلم:', 'Receiver Phone')}<span class="value">${escapeHtml(data.receiverPhone || data.customerPhone || '-')}</span></div>
-      <div class="info-row">${lbl('رقم هوية المستلم:', 'Receiver ID')}<span class="value">${escapeHtml(data.receiverIdNumber || '-')}</span></div>
-      <div class="info-row">${lbl('العلاقة/الصفة:', 'Relationship')}<span class="value">${escapeHtml(data.receiverRelationship || '-')}</span></div>
-      <div class="info-row">${lbl('تاريخ التسليم:', 'Delivery Date')}<span class="value">${escapeHtml(data.date)}</span></div>
-      <div class="info-row">${lbl('موظف الخروج:', 'Workshop Representative')}<span class="value">${escapeHtml(data.workshopRepresentative || '-')}</span></div>
+      <div class="info-row">${label('اسم العميل:', 'Customer Name')}<span class="value">${escapeHtml(data.customerName)}</span></div>
+      <div class="info-row">${label('هاتف العميل:', 'Phone')}<span class="value">${escapeHtml(data.customerPhone || '-')}</span></div>
+      <div class="info-row">${label('صفة المستلم:', 'Recipient Type')}<span class="value">${escapeHtml(recipientType)}</span></div>
+      <div class="info-row">${label('اسم المستلم:', 'Receiver')}<span class="value">${escapeHtml((data.receiverName ?? data.customerName) || '—')}</span></div>
+      <div class="info-row">${label('هاتف المستلم:', 'Receiver Phone')}<span class="value">${escapeHtml(data.receiverPhone || '-')}</span></div>
+      <div class="info-row">${label('رقم هوية المستلم:', 'Receiver ID')}<span class="value">${escapeHtml(data.receiverIdNumber || '-')}</span></div>
+      <div class="info-row">${label('العلاقة/الصفة:', 'Relationship')}<span class="value">${escapeHtml(data.receiverRelationship || '-')}</span></div>
+      <div class="info-row">${label('تاريخ التسليم:', 'Delivery Date')}<span class="value">${escapeHtml(data.date)}</span></div>
+      ${data.time ? `<div class="info-row">${label("وقت التسليم (توقيت عُمان):", "Delivery time (Oman)")}<span class="value" dir="ltr">${escapeHtml(data.time)}</span></div>` : ""}
+      <div class="info-row">${label('موظف الخروج:', 'Workshop Representative')}<span class="value">${escapeHtml(data.workshopRepresentative || '-')}</span></div>
     </div>
 
-    ${data.workSummary ? `${sectionTitle('ملخص الأعمال المنفذة', 'Work Summary')}
+    ${data.workSummary ? `${section('ملخص الأعمال المنفذة', 'Work Summary')}
     <div class="notes-box" style="white-space:pre-wrap;">${escapeHtml(data.workSummary)}</div>` : ''}
 
-    ${data.partsReplaced ? `${sectionTitle('القطع المستبدلة', 'Parts Replaced')}
+    ${data.partsReplaced ? `${section('القطع المستبدلة', 'Parts Replaced')}
     <div class="notes-box" style="white-space:pre-wrap;">${escapeHtml(data.partsReplaced)}</div>` : ''}
 
-    ${data.warrantyNotes ? `${sectionTitle('الضمان والملاحظات', 'Warranty & Notes')}
+    ${data.warrantyNotes ? `${section('الضمان والملاحظات', 'Warranty & Notes')}
     <div class="notes-box" style="background:#fef3c7;border-color:#f59e0b;white-space:pre-wrap;">${escapeHtml(data.warrantyNotes)}</div>` : ''}
 
-    ${data.satisfactionNotes ? `<div class="notes-box" style="background:#eff6ff;border-color:#3b82f6;white-space:pre-wrap;"><strong>ملاحظات العميل عن الرضا:</strong> ${escapeHtml(data.satisfactionNotes)}</div>` : ''}
+    ${data.satisfactionNotes ? `<div class="notes-box" style="background:#eff6ff;border-color:#3b82f6;white-space:pre-wrap;"><strong>${text("ملاحظات العميل عن الرضا:", "Customer satisfaction notes:")}</strong> ${escapeHtml(data.satisfactionNotes)}</div>` : ''}
 
     ${data.idPhotoDataUrl ? `
-      ${sectionTitle('صورة هوية المستلم', 'Receiver ID')}
+      ${section('صورة هوية المستلم', 'Receiver ID')}
       <div style="text-align:center;margin:6px 0;">
         <img src="${safePdfImageSrc(data.idPhotoDataUrl)}" alt="id" style="max-width:55%;max-height:180px;border:1px solid #ddd;border-radius:8px;" />
       </div>
     ` : ''}
 
     ${(data.deliveryPhotoUrls || []).length ? `
-      ${sectionTitle('صور المركبة عند الخروج', 'Vehicle Photos at Exit')}
+      ${section('صور المركبة عند الخروج', 'Vehicle Photos at Exit')}
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:5px 0;break-inside:avoid;page-break-inside:avoid;">
         ${(data.deliveryPhotoUrls || []).slice(0, 4).map((url) => `<img src="${safePdfImageSrc(url)}" alt="exit" style="width:100%;height:58px;object-fit:cover;border:1px solid #cbd5e1;border-radius:4px;"/>`).join('')}
       </div>
@@ -2124,18 +2129,18 @@ export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData):
       <div style="text-align:center;flex:1;">
         ${data.signatureDataUrl ? `<img src="${safePdfImageSrc(data.signatureDataUrl)}" alt="sig" style="max-height:32px;display:block;margin:0 auto 3px;" />` : ''}
         <div style="border-top:1px solid #444;padding-top:4px;font-size:8.5px;color:#444;font-weight:600;">
-          توقيع المستلم<br/><span style="font-size:9px;color:#888;font-family:'Inter',sans-serif;">Receiver Signature</span>
+          ${text("توقيع المستلم", "Receiver Signature")}
         </div>
       </div>
       <div style="text-align:center;flex:1;">
         <div style="border-top:1px solid #444;padding-top:4px;font-size:8.5px;color:#444;font-weight:600;margin-top:16px;">
-          ${escapeHtml(data.workshopRepresentative || 'مندوب الورشة')}<br/><span style="font-size:9px;color:#888;font-family:'Inter',sans-serif;">Workshop Representative</span>
+          ${escapeHtml(data.workshopRepresentative || text("مندوب الورشة", "Workshop Representative"))}
         </div>
       </div>
     </div>
 
-    ${stampSignatureHtml(s, "voucher")}
-    ${footerHtml(s)}
+    ${stampSignatureHtml(s, "voucher", language)}
+    ${footerHtml(s, language)}
   </div>`;
-  return wrapHtml(`Vehicle Handover ${data.receiptNumber}`, getBaseStyles(s), body);
+  return wrapHtml(`${text("محضر تسليم المركبة", "Vehicle Handover")} ${data.receiptNumber}`, getBaseStyles(s), body, language);
 }

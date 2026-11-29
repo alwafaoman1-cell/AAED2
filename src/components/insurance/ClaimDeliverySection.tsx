@@ -135,45 +135,59 @@ export default function ClaimDeliverySection({ claimId, workOrderId, vehicleId, 
       toast.error(tr("فشل الرفع: ", "Upload failed: ") + error.message);
       return null;
     }
-    const { data: tenant } = await supabase.rpc("get_user_tenant_id");
-    if (tenant) {
-      await insertClaimAuditWithVehicle({
-        tenant_id: tenant as string,
-        claim_id: claimId,
-        vehicle_id: vehicleId || null,
-        action: "upload_photo",
-        category,
-        file_path: path,
-        details: { name: file.name, size: file.size, kind: isPdf ? "pdf" : "image" },
-      } as any);
+    try {
+      const { data: tenant, error: tenantError } = await supabase.rpc("get_user_tenant_id");
+      if (tenantError) throw tenantError;
+      if (tenant) {
+        await insertClaimAuditWithVehicle({
+          tenant_id: tenant as string,
+          claim_id: claimId,
+          vehicle_id: vehicleId || null,
+          action: "upload_photo",
+          category,
+          file_path: path,
+          details: { name: file.name, size: file.size, kind: isPdf ? "pdf" : "image" },
+        });
+      }
+    } catch {
+      toast.warning(tr("رُفع المرفق، وتعذر تأكيد تسجيله في التدقيق.", "The attachment was uploaded, but its audit entry could not be confirmed."));
     }
-    const { data: signed } = await supabase.storage.from("insurance-docs").createSignedUrl(path, 60 * 60 * 24 * 7);
-    return signed?.signedUrl ?? "";
+    return path;
   };
 
   const handleMulti = async (slot: "delivery_photos" | "satisfaction_photos", files: FileList | null) => {
     if (!files?.length) return;
     setUploading(slot);
     const category = slot === "delivery_photos" ? "delivery" : "satisfaction";
-    const urls: string[] = [];
-    for (const f of Array.from(files)) {
-      const u = await upload(f, category);
-      if (u) urls.push(u);
+    try {
+      for (const file of Array.from(files)) {
+        const stored = await upload(file, category);
+        if (!stored) continue;
+        if (slot === "delivery_photos") setDeliveryPhotos((previous) => [...previous, stored]);
+        else setSatisfactionPhotos((previous) => [...previous, stored]);
+      }
+    } catch {
+      toast.error(tr("تعذر إكمال رفع المرفقات.", "The attachment upload could not finish."));
+    } finally {
+      setUploading(null);
     }
-    if (slot === "delivery_photos") setDeliveryPhotos((p) => [...p, ...urls]);
-    else setSatisfactionPhotos((p) => [...p, ...urls]);
-    setUploading(null);
   };
 
   const handleSingle = async (file: File | undefined) => {
     if (!file) return;
     setUploading("receiver_id_photo");
-    const u = await upload(file, "receiver_id");
-    if (u) setReceiverIdPhoto(u);
-    setUploading(null);
+    try {
+      const stored = await upload(file, "receiver_id");
+      if (stored) setReceiverIdPhoto(stored);
+    } catch {
+      toast.error(tr("تعذر رفع مرفق هوية المستلم.", "The recipient ID attachment could not be uploaded."));
+    } finally {
+      setUploading(null);
+    }
   };
 
   async function handleSave() {
+    if (saving) return;
     setSaving(true);
     const deliveredAtIso = (() => {
       if (!deliveryDate) return null;
@@ -188,35 +202,46 @@ export default function ClaimDeliverySection({ claimId, workOrderId, vehicleId, 
       receiver_id_number: receiverIdNumber || null,
       delivery_notes: notes || null,
     };
-    const { error } = await supabase
-      .from("insurance_claims")
-      .update(payload as never)
-      .eq("id", claimId);
-    setSaving(false);
-    if (error) {
-      toast.error(tr("فشل الحفظ: ", "Save failed: ") + error.message);
-      return;
+    try {
+      const { data: saved, error } = await supabase.from("insurance_claims")
+        .update(payload as never)
+        .eq("id", claimId)
+        .is("deleted_at", null)
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (saved?.id !== claimId) throw new Error(tr("تعذر تأكيد حفظ المطالبة.", "The claim draft save could not be confirmed."));
+      try {
+        const { data: tenant, error: tenantError } = await supabase.rpc("get_user_tenant_id");
+        if (tenantError) throw tenantError;
+        if (tenant) {
+          await insertClaimAuditWithVehicle({
+            tenant_id: tenant as string,
+            claim_id: claimId,
+            vehicle_id: vehicleId || null,
+            action: "delivery_draft_media_saved",
+            category: "delivery",
+            details: {
+              intended_delivery_at: deliveredAtIso,
+              receiver_name: receiverName || null,
+              receiver_id_number: receiverIdNumber || null,
+              delivery_photos_count: deliveryPhotos.length,
+              satisfaction_photos_count: satisfactionPhotos.length,
+              has_receiver_id: !!receiverIdPhoto,
+            },
+          });
+        }
+        toast.success(tr("تم حفظ صور وملاحظات مسودة التسليم", "Delivery draft photos and notes saved"));
+      } catch {
+        toast.warning(tr("حُفظت المسودة، وتعذر تأكيد سجل التدقيق.", "The draft was saved, but its audit entry could not be confirmed."));
+      }
+      onSaved?.();
+    } catch (error) {
+      const message = (error as { message?: string })?.message || tr("تعذر تأكيد الحفظ.", "The save could not be confirmed.");
+      toast.error(tr("فشل الحفظ: ", "Save failed: ") + message);
+    } finally {
+      setSaving(false);
     }
-    const { data: tenant } = await supabase.rpc("get_user_tenant_id");
-    if (tenant) {
-      await insertClaimAuditWithVehicle({
-        tenant_id: tenant as string,
-        claim_id: claimId,
-        vehicle_id: vehicleId || null,
-        action: "delivery_draft_media_saved",
-        category: "delivery",
-        details: {
-          intended_delivery_at: deliveredAtIso,
-          receiver_name: receiverName || null,
-          receiver_id_number: receiverIdNumber || null,
-          delivery_photos_count: deliveryPhotos.length,
-          satisfaction_photos_count: satisfactionPhotos.length,
-          has_receiver_id: !!receiverIdPhoto,
-        },
-      } as any);
-    }
-    toast.success(tr("تم حفظ صور وملاحظات مسودة التسليم", "Delivery draft photos and notes saved"));
-    onSaved?.();
   }
 
   const isPdfUrl = (u: string) => /\.pdf(\?|$)/i.test(u);

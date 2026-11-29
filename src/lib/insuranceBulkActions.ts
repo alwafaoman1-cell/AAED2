@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import type { InsuranceClaim } from "@/hooks/useInsuranceClaims";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
 import { splitVatInclusiveAmount } from "@/lib/workOrderCosting";
+import { createInsuranceInvoice } from "@/hooks/useInsuranceInvoices";
+import { insuranceInvoiceError, readActiveClaimInsuranceInvoice, readInsuranceBillingEvidence, type InsuranceBillingEvidence } from "@/lib/insuranceInvoiceEligibility";
 
 const VAT_RATE = 0.05;
 
@@ -21,15 +23,83 @@ export interface BulkInvoiceReport {
  * - بيانات العميل والمركبة موجودة
  */
 export function validateClaimForInvoicing(c: InsuranceClaim): string | null {
-  const isDelivered = !!(c as any).delivered_at;
-  if (!isDelivered) return "لم تُسلَّم بعد";
-  const amount = Number(c.approved_amount) || Number(c.estimated_amount) || 0;
-  if (amount <= 0) return "لا يوجد مبلغ معتمد";
-  if (!c.customer_id) return "بيانات العميل ناقصة";
-  const make = (c as any).vehicle_make ?? c.vehicle?.brand;
-  const plate = (c as any).vehicle_plate ?? c.vehicle?.plate_number;
-  if (!make || !plate) return "بيانات المركبة ناقصة";
+  if (c.status !== "approved" && c.status !== "paid") return "المطالبة غير معتمدة";
+  if (!c.delivered_at && !c.vehicle_delivered_at) return "لم تُسلَّم بعد";
+  if (!c.customer_id || !c.vehicle_id) return "بيانات العميل أو المركبة ناقصة";
   return null;
+}
+
+interface BillableClaim {
+  claim: InsuranceClaim;
+  evidence: InsuranceBillingEvidence;
+}
+
+async function getBillableClaims(claims: InsuranceClaim[], report: BulkInvoiceReport): Promise<BillableClaim[]> {
+  const eligible: BillableClaim[] = [];
+  for (const claim of new Map(claims.map((claim) => [claim.id, claim])).values()) {
+    try {
+      const active = await readActiveClaimInsuranceInvoice(claim.id);
+      if (active) {
+        report.skipped.push({ claim_number: claim.claim_number, reason: `فاتورة موجودة #${active.invoice_number}` });
+        continue;
+      }
+      eligible.push({ claim, evidence: await readInsuranceBillingEvidence(claim.id) });
+    } catch (error) {
+      const reason = insuranceInvoiceError(error);
+      if ((error as { message?: string })?.message?.startsWith("INSURANCE_INVOICE_")) {
+        report.skipped.push({ claim_number: claim.claim_number, reason });
+      } else {
+        report.errors.push({ claim_number: claim.claim_number, error: reason });
+      }
+    }
+  }
+  return eligible;
+}
+
+async function issueBulkInvoice(group: BillableClaim[], tenantId: string, report: BulkInvoiceReport) {
+  const first = group[0].claim;
+  const bundled = group.length > 1;
+  const breakdowns = group.map(({ evidence }) => splitVatInclusiveAmount(evidence.amount, VAT_RATE));
+  const subtotal = Number(breakdowns.reduce((sum, b) => sum + b.subtotalBeforeVat, 0).toFixed(3));
+  const total = Number(breakdowns.reduce((sum, b) => sum + b.totalIncludingVat, 0).toFixed(3));
+  const issuedAt = group.map(({ evidence }) => evidence.delivery_at).sort().at(-1)!;
+  const items = group.map(({ claim, evidence }, index) => ({
+    description: `خدمات إصلاح بموجب المطالبة ${claim.claim_number}${evidence.lpo_number ? ` · LPO ${evidence.lpo_number}` : ""}`,
+    quantity: 1,
+    unit_price: breakdowns[index].subtotalBeforeVat,
+  }));
+  try {
+    await createInsuranceInvoice({
+      tenant_id: tenantId,
+      claim_id: first.id,
+      covered_claim_ids: bundled ? group.map(({ claim }) => claim.id) : undefined,
+      insurance_company_id: first.insurance_company_id,
+      insurance_company_name: first.insurance_company,
+      vehicle_make: bundled ? null : (first as any).vehicle_make ?? first.vehicle?.brand ?? null,
+      vehicle_model: bundled ? null : (first as any).vehicle_model ?? first.vehicle?.model ?? null,
+      vehicle_plate: bundled ? `جماعي · ${group.length} مطالبة` : (first as any).vehicle_plate ?? first.vehicle?.plate_number ?? null,
+      subtotal,
+      vat: Number((total - subtotal).toFixed(3)),
+      total,
+      status: "issued",
+      invoice_date: issuedAt.slice(0, 10),
+      issued_at: issuedAt,
+      lpo_number: group[0].evidence.lpo_number,
+      items,
+      notes: bundled ? `فاتورة جماعية لمطالبات: ${group.map(({ claim }) => claim.claim_number).join(", ")}` : null,
+    });
+    report.created++;
+  } catch (error) {
+    const reason = insuranceInvoiceError(error);
+    for (const { claim } of group) {
+      if ((error as { code?: string; message?: string })?.code === "23505" ||
+        (error as { message?: string })?.message === "INSURANCE_INVOICE_ALREADY_EXISTS") {
+        report.skipped.push({ claim_number: claim.claim_number, reason });
+      } else {
+        report.errors.push({ claim_number: claim.claim_number, error: reason });
+      }
+    }
+  }
 }
 
 /**
@@ -41,72 +111,8 @@ export async function bulkCreateSeparateInvoices(
   tenantId: string,
 ): Promise<BulkInvoiceReport> {
   const report: BulkInvoiceReport = { created: 0, skipped: [], errors: [] };
-
-  for (const claim of claims) {
-    const invalidReason = validateClaimForInvoicing(claim);
-    if (invalidReason) {
-      report.skipped.push({ claim_number: claim.claim_number, reason: invalidReason });
-      continue;
-    }
-
-    // فحص تكرار: هل توجد فاتورة نشطة لهذه المطالبة؟
-    const { data: existing } = await supabase
-      .from("insurance_invoices" as any)
-      .select("id, invoice_number")
-      .eq("claim_id", claim.id)
-      .neq("status", "cancelled")
-      .maybeSingle();
-    if (existing) {
-      report.skipped.push({
-        claim_number: claim.claim_number,
-        reason: `فاتورة موجودة #${(existing as any).invoice_number}`,
-      });
-      continue;
-    }
-
-    const amount = Number(claim.approved_amount) || Number(claim.estimated_amount) || 0;
-    const breakdown = splitVatInclusiveAmount(amount, VAT_RATE);
-    const subtotal = breakdown.subtotalBeforeVat;
-    const vat = breakdown.vatAmount;
-    const total = breakdown.totalIncludingVat;
-    // تاريخ التسليم الأصلي للمطالبة (الفواتير القديمة تأخذ تاريخها الفعلي)
-    const issuedAt = (claim as any).delivered_at || claim.updated_at || new Date().toISOString();
-
-    const idem = `claim:${claim.id}:total:${total.toFixed(2)}`;
-
-    const { error } = await supabase.from("insurance_invoices" as any).insert({
-      tenant_id: tenantId,
-      claim_id: claim.id,
-      insurance_company_id: claim.insurance_company_id,
-      insurance_company_name: claim.insurance_company,
-      vehicle_make: (claim as any).vehicle_make ?? claim.vehicle?.brand ?? null,
-      vehicle_model: (claim as any).vehicle_model ?? claim.vehicle?.model ?? null,
-      vehicle_plate: (claim as any).vehicle_plate ?? claim.vehicle?.plate_number ?? null,
-      subtotal,
-      vat,
-      total,
-      paid_amount: 0,
-      status: "issued",
-      invoice_date: issuedAt.slice(0, 10),
-      issued_at: issuedAt,
-      idempotency_key: idem,
-      invoice_number: "",
-      items: [{
-        description: `خدمات إصلاح بموجب المطالبة ${claim.claim_number}`,
-        quantity: 1,
-        unit_price: subtotal,
-      }],
-    } as any);
-
-    if (error) {
-      if ((error as any).code === "23505") {
-        report.skipped.push({ claim_number: claim.claim_number, reason: "فاتورة مكررة" });
-      } else {
-        report.errors.push({ claim_number: claim.claim_number, error: error.message });
-      }
-      continue;
-    }
-    report.created++;
+  for (const claim of await getBillableClaims(claims, report)) {
+    await issueBulkInvoice([claim], tenantId, report);
   }
 
   return report;
@@ -158,85 +164,17 @@ export async function bulkCreateGroupedInvoices(
   tenantId: string,
 ): Promise<BulkInvoiceReport> {
   const report: BulkInvoiceReport = { created: 0, skipped: [], errors: [] };
-  // group by insurance company id (fallback by name)
-  const groups = new Map<string, InsuranceClaim[]>();
-  for (const c of claims) {
-    const invalid = validateClaimForInvoicing(c);
-    if (invalid) { report.skipped.push({ claim_number: c.claim_number, reason: invalid }); continue; }
-    const key = c.insurance_company_id || `name:${c.insurance_company || "—"}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(c);
+  const groups = new Map<string, BillableClaim[]>();
+  for (const billable of await getBillableClaims(claims, report)) {
+    const { claim } = billable;
+    const key = claim.insurance_company_id || `name:${claim.insurance_company.trim().toLowerCase()}`;
+    const group = groups.get(key) || [];
+    group.push(billable);
+    groups.set(key, group);
   }
 
-  for (const [, group] of groups) {
-    // Skip claims that already have active invoice
-    const eligible: InsuranceClaim[] = [];
-    for (const c of group) {
-      const { data: existing } = await supabase
-        .from("insurance_invoices" as any)
-        .select("id, invoice_number")
-        .eq("claim_id", c.id)
-        .neq("status", "cancelled")
-        .maybeSingle();
-      if (existing) {
-        report.skipped.push({ claim_number: c.claim_number, reason: `فاتورة موجودة #${(existing as any).invoice_number}` });
-      } else eligible.push(c);
-    }
-    if (!eligible.length) continue;
-
-    const items = eligible.map((c) => {
-      const amt = splitVatInclusiveAmount(Number(c.approved_amount) || Number(c.estimated_amount) || 0, VAT_RATE).subtotalBeforeVat;
-      const plate = (c as any).vehicle_plate ?? c.vehicle?.plate_number ?? "";
-      return {
-        description: `مطالبة ${c.claim_number}${plate ? ` — ${plate}` : ""}`,
-        quantity: 1,
-        unit_price: amt,
-      };
-    });
-    const subtotal = +items.reduce((s, i) => s + i.unit_price * i.quantity, 0).toFixed(2);
-    const total = +eligible.reduce((s, c) => s + splitVatInclusiveAmount(Number(c.approved_amount) || Number(c.estimated_amount) || 0, VAT_RATE).totalIncludingVat, 0).toFixed(2);
-    const vat = +(total - subtotal).toFixed(2);
-    // Latest delivery date in the group
-    const issuedAt = eligible
-      .map((c) => (c as any).delivered_at)
-      .filter(Boolean)
-      .sort()
-      .pop() || new Date().toISOString();
-
-    const first = eligible[0];
-    const idem = `group:${first.insurance_company_id || first.insurance_company}:${eligible.map((c) => c.id).sort().join(",")}:${total.toFixed(2)}`;
-
-    // Grouped invoice is linked to the *first* claim (Supabase schema requires single claim_id).
-    const { error } = await supabase.from("insurance_invoices" as any).insert({
-      tenant_id: tenantId,
-      claim_id: first.id,
-      insurance_company_id: first.insurance_company_id,
-      insurance_company_name: first.insurance_company,
-      vehicle_make: null,
-      vehicle_model: null,
-      vehicle_plate: `جماعي · ${eligible.length} مطالبة`,
-      subtotal,
-      vat,
-      total,
-      paid_amount: 0,
-      status: "issued",
-      invoice_date: issuedAt.slice(0, 10),
-      issued_at: issuedAt,
-      idempotency_key: idem,
-      invoice_number: "",
-      items,
-      notes: `فاتورة جماعية لمطالبات: ${eligible.map((c) => c.claim_number).join(", ")}`,
-    } as any);
-
-    if (error) {
-      if ((error as any).code === "23505") {
-        eligible.forEach((c) => report.skipped.push({ claim_number: c.claim_number, reason: "فاتورة جماعية مكررة" }));
-      } else {
-        eligible.forEach((c) => report.errors.push({ claim_number: c.claim_number, error: error.message }));
-      }
-      continue;
-    }
-    report.created++; // counts the grouped invoice
+  for (const group of groups.values()) {
+    await issueBulkInvoice(group, tenantId, report);
   }
 
   return report;

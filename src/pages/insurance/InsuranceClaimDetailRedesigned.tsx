@@ -40,6 +40,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { supabase } from "@/integrations/supabase/client";
 import { useClaim } from "@/hooks/useInsuranceClaims";
 import { useCreateInsuranceInvoice, useInsuranceInvoices } from "@/hooks/useInsuranceInvoices";
+import { insuranceInvoiceError, readInsuranceBillingEvidence } from "@/lib/insuranceInvoiceEligibility";
+import { splitVatInclusiveAmount } from "@/lib/workOrderCosting";
 import { usePaymentsByClaim } from "@/hooks/useClaimPayments";
 import { useClaimDocuments } from "@/hooks/useClaimDocuments";
 import { displayCustomerCode } from "@/lib/customerCode";
@@ -359,7 +361,9 @@ export default function InsuranceClaimDetailRedesigned() {
   });
 
   const linkedInvoice = useMemo(
-    () => invoices.find((invoice) => invoice.claim_id === currentId && invoice.status !== "cancelled"),
+    () => invoices.find((invoice) => invoice.status !== "cancelled" && (
+      invoice.claim_id === currentId || (currentId && invoice.covered_claim_ids?.includes(currentId))
+    )),
     [invoices, currentId],
   );
 
@@ -864,6 +868,8 @@ export default function InsuranceClaimDetailRedesigned() {
       return;
     }
     try {
+      const evidence = await readInsuranceBillingEvidence(currentId);
+      const breakdown = splitVatInclusiveAmount(evidence.amount, 0.05);
       const invoice = await createInsuranceInvoice.mutateAsync({
         tenant_id: claim.tenant_id,
         claim_id: currentId,
@@ -872,18 +878,17 @@ export default function InsuranceClaimDetailRedesigned() {
         vehicle_make: vehicle?.brand || inlineVehicle.make || null,
         vehicle_model: vehicle?.model || inlineVehicle.model || null,
         vehicle_plate: plate || null,
-        subtotal,
-        vat,
-        total,
+        subtotal: breakdown.subtotalBeforeVat,
+        vat: breakdown.vatAmount,
+        total: breakdown.totalIncludingVat,
         paid_amount: 0,
         status: "issued",
         invoice_date: new Date().toISOString().slice(0, 10),
-        lpo_number: effectiveLpo.number || null,
+        lpo_number: evidence.lpo_number,
         notes: "Created from insurance claim detail page",
-        items: [{ description: `Insurance repair claim ${claim.claim_number}`, quantity: 1, unit_price: subtotal }],
-        idempotency_key: `claim:${currentId}:insurance-invoice`,
+        items: [{ description: `Insurance repair claim ${claim.claim_number}`, quantity: 1, unit_price: breakdown.subtotalBeforeVat }],
       });
-      await insertTimeline(claim, "insurance_invoice_created", { invoice_id: invoice.id, total });
+      await insertTimeline(claim, "insurance_invoice_created", { invoice_id: invoice.id, total: invoice.total });
       await upsertUnifiedOperationalState({
         tenantId: claim.tenant_id,
         claimId: currentId,
@@ -900,7 +905,7 @@ export default function InsuranceClaimDetailRedesigned() {
       await refreshClaim();
       toast.success("تم إصدار فاتورة التأمين");
     } catch (e: any) {
-      toast.error(e?.message || "فشل إصدار فاتورة التأمين");
+      toast.error(insuranceInvoiceError(e));
     }
   };
 

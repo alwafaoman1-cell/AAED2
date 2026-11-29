@@ -649,11 +649,22 @@ export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: 
     const claimId = source === "claim" ? id : inferredOrder?.claim_id;
     if (!claimId) return null;
     const claimResult = await supabase.from("insurance_claims" as any)
-      .select("id,status,vehicle_id,vehicle_presence_status,workshop_arrival_date,created_at,approved_at,insurance_approved_at,work_started_at,work_completed_at,repair_stage,delivered_at,vehicle_delivered_at")
+      .select("id,status,vehicle_id,vehicle_entry_id,vehicle_presence_status,workshop_arrival_date,created_at,approved_at,insurance_approved_at,work_started_at,work_completed_at,repair_stage,delivered_at,vehicle_delivered_at")
       .eq("tenant_id", tenantId).eq("id", claimId).is("deleted_at", null).maybeSingle();
     if (claimResult.error) throw claimResult.error;
     const claim = claimResult.data as any;
     if (!claim) return null;
+    if (claim.vehicle_entry_id) {
+      // Show the exact reverse reference for review instead of inventing an
+      // unlinked claim. Sending and stage actions still require confirmed links.
+      const visit = await supabase.from("vehicle_entries" as any).select("id,entry_number,vehicle_id")
+        .eq("tenant_id", tenantId).eq("id", claim.vehicle_entry_id).is("deleted_at", null).maybeSingle();
+      if (visit.error) throw visit.error;
+      const match = visit.data as unknown as { id: string; entry_number: string; vehicle_id: string } | null;
+      const exact = match && match.vehicle_id && match.vehicle_id === claim.vehicle_id ? match : null;
+      return { entryId: exact?.id || null, number: exact?.entry_number || null,
+        stage: "needs_review", presence: "needs_review", reviewReason: "claim_link_conflict" };
+    }
     const ordersResult = await supabase.from("job_orders" as any)
       .select("id,status,work_order_type,claim_id,vehicle_id,vehicle_presence_status,vehicle_delivered_at,work_started_at,work_completed_at")
       .eq("tenant_id", tenantId).eq("claim_id", claimId).is("deleted_at", null).limit(3);

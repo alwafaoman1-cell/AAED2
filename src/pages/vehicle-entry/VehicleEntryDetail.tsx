@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ClipboardList, Download, Edit, ExternalLink, FileText, Loader2, Mail, Printer, QrCode, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowRight, ClipboardList, Download, Edit, ExternalLink, FileText, Loader2, Mail, Printer, QrCode, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +17,6 @@ import {
   getVehicleEntryVisitPurpose,
   getVehicleEntry,
   issueVehicleEntry,
-  softDeleteVehicleEntryMedia,
   vehicleEntryStatusKey,
 } from "@/lib/vehicleEntryService";
 import { downloadSanitizedPdf, openAndPrintWindow, openSanitizedPdfWindow } from "@/lib/safePdfWindow";
@@ -27,6 +26,7 @@ import { toast } from "sonner";
 import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
 import VehicleIntakeReceiptPanel from "@/components/vehicle-entry/VehicleIntakeReceiptPanel";
 import VehicleCustomerPortalPanel from "@/components/vehicle-entry/VehicleCustomerPortalPanel";
+import { VehicleVisitAttachments } from "@/components/vehicle-entry/VehicleVisitAttachments";
 import { getVehicleEntryPrintSource } from "@/lib/vehicleEntryPrintSource";
 import ClaimEngineerEmailDialog from "@/components/insurance/ClaimEngineerEmailDialog";
 import { persistedEntryClaimId } from "@/lib/claimEngineerEmail";
@@ -72,15 +72,6 @@ export default function VehicleEntryDetail() {
       toast.success("تم إصدار استلام المركبة");
     },
     onError: (error: any) => toast.error(error?.message || "تعذر إصدار استلام المركبة"),
-  });
-
-  const deleteMediaMutation = useMutation({
-    mutationFn: (mediaId: string) => softDeleteVehicleEntryMedia(id!, mediaId, user?.id),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.vehicleEntries.detail(id) });
-      toast.success("تم حذف الملف من نموذج الدخول");
-    },
-    onError: (error: any) => toast.error(error?.message || "تعذر حذف الملف"),
   });
 
   const entry = detail.data;
@@ -171,7 +162,6 @@ export default function VehicleEntryDetail() {
   const insurance = entry.insurance_snapshot || {};
   const deliveredBy = entry.delivered_by || entry.delivered_by_snapshot || {};
   const damageMarks = entry.damage_marks || entry.vehicle_entry_damage_marks || [];
-  const media = entry.vehicle_media || [];
   const signatures = currentVehicleEntrySignatures(entry);
   const auditLogs = entry.vehicle_entry_audit_logs || [];
   const presence = getVehicleEntryPresence(entry);
@@ -297,33 +287,7 @@ export default function VehicleEntryDetail() {
       </Card>
 
       <Card className="p-4 space-y-3">
-        {cardTitle("الصور والمستندات", "Media & Documents")}
-        {media.length === 0 ? (
-          <p className="text-sm text-muted-foreground">لا توجد صور أو مستندات مرفوعة.</p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {media.map((item: any) => (
-              <div key={item.id} className="rounded-lg border border-border p-3 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-semibold truncate">{item.file_name || item.storage_path}</div>
-                    <div className="text-xs text-muted-foreground">{item.media_type} • {item.category}</div>
-                  </div>
-                  <Button variant="ghost" size="icon" className="text-destructive" disabled={deleteMediaMutation.isPending} onClick={() => deleteMediaMutation.mutate(item.id)}>
-                    <Trash2 size={15} />
-                  </Button>
-                </div>
-                {(item.url || item.public_url) && item.media_type === "image" ? (
-                  <img src={item.url || item.public_url} alt="" className="h-32 w-full rounded object-cover" />
-                ) : (item.url || item.public_url) ? (
-                  <a href={item.url || item.public_url} target="_blank" rel="noreferrer" className="text-primary underline">فتح الملف</a>
-                ) : (
-                  <span className="text-xs text-muted-foreground">لا يوجد رابط عام للملف</span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+        <VehicleVisitAttachments entryId={entry.id} />
       </Card>
 
       <Card className="p-4 space-y-3">

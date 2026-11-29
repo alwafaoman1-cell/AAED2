@@ -5,7 +5,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { generatePdfFromHtml } from "./htmlToPdf";
 import { isUuid } from "@/lib/uuid";
-import { recordClaimEstimateDocument } from "@/lib/claimEstimateLifecycle";
+import { getClaimEstimateNumberState, hashClaimEstimateContent, recordClaimEstimateDocument } from "@/lib/claimEstimateLifecycle";
 
 export type ClaimDocCategory =
   | "claim_estimate"   // تقدير المطالبة
@@ -77,14 +77,30 @@ export async function saveClaimDocument(opts: SaveClaimDocOpts): Promise<{
     if (!isUuid(opts.claimId)) return null;
 
     const isCanonicalEstimate = opts.category === "claim_estimate";
+    const estimateNumber = isCanonicalEstimate ? await getClaimEstimateNumberState(opts.claimId) : null;
+    if (estimateNumber && (!estimateNumber.number || estimateNumber.historical_conflict
+      || estimateNumber.number !== opts.meta?.estimate_number)) {
+      throw new Error("CLAIM_ESTIMATE_NUMBER_INVALID_OR_CONFLICT");
+    }
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const safeName = opts.fileBaseName.replace(/[^A-Za-z0-9._-]/g, "_");
-    // A claim has one canonical repair-estimate file. Reopening the preview
-    // replaces this object instead of creating another attachment. Other
-    // document categories intentionally keep their timestamped archive.
+    // Keep each estimate revision as its own immutable file. The claim's
+    // storage pointer and document picker identify the current revision.
+    const contentHash = isCanonicalEstimate ? await hashClaimEstimateContent(opts.htmlContent) : null;
     const path = isCanonicalEstimate
-      ? `${tenantId}/${opts.claimId}/${opts.category}/current-estimate.pdf`
+      ? `${tenantId}/${opts.claimId}/${opts.category}/estimate-${contentHash}.pdf`
       : `${tenantId}/${opts.claimId}/${opts.category}/${stamp}-${safeName}.pdf`;
+
+    async function uploadImmutable(path: string, body: Blob, contentType: string) {
+      const bucket = supabase.storage.from("insurance-docs");
+      const { error } = await bucket.upload(path, body, { upsert: false, contentType });
+      // A retry of the same revision can reuse its file. Read-back is
+      // mandatory before an existing object is treated as a success.
+      if (error && !(isCanonicalEstimate && String((error as { statusCode?: string }).statusCode) === "409")) throw error;
+      const { data, error: readError } = await bucket.createSignedUrl(path, 60 * 60 * 24 * 7);
+      if (readError || !data?.signedUrl) throw readError || new Error("CLAIM_DOCUMENT_READBACK_FAILED");
+      return data.signedUrl;
+    }
 
     // توليد PDF حقيقي من HTML (بدون تنزيل تلقائي)
     let blob: Blob;
@@ -99,19 +115,8 @@ export async function saveClaimDocument(opts: SaveClaimDocOpts): Promise<{
       // fallback: ارفع HTML الأصلي إذا تعذّر تحويل PDF
       console.warn("PDF generation failed, falling back to HTML:", pdfErr);
       const htmlBlob = new Blob([opts.htmlContent], { type: "text/html;charset=utf-8" });
-      const fallbackPath = isCanonicalEstimate
-        ? `${tenantId}/${opts.claimId}/${opts.category}/current-estimate.html`
-        : path.replace(/\.pdf$/i, ".html");
-      const { error: upErr } = await supabase.storage
-        .from("insurance-docs")
-        .upload(fallbackPath, htmlBlob, { upsert: isCanonicalEstimate, contentType: "text/html" });
-      if (upErr) {
-        console.warn("upload fallback HTML failed", upErr);
-        return null;
-      }
-      const { data: signed } = await supabase.storage.from("insurance-docs").createSignedUrl(fallbackPath, 60 * 60 * 24 * 7);
-      const pub = { publicUrl: signed?.signedUrl ?? "" };
-      const url = pub?.publicUrl ?? "";
+      const fallbackPath = path.replace(/\.pdf$/i, ".html");
+      const url = await uploadImmutable(fallbackPath, htmlBlob, "text/html");
       const { data: userRes } = await supabase.auth.getUser();
       if (isCanonicalEstimate) {
         await recordClaimEstimateDocument({
@@ -148,18 +153,7 @@ export async function saveClaimDocument(opts: SaveClaimDocOpts): Promise<{
       return { url, path: fallbackPath };
     }
 
-    const { error: upErr } = await supabase.storage
-      .from("insurance-docs")
-      .upload(path, blob, { upsert: isCanonicalEstimate, contentType: "application/pdf" });
-
-    if (upErr) {
-      console.warn("upload claim doc failed", upErr);
-      return null;
-    }
-
-    const { data: signed } = await supabase.storage.from("insurance-docs").createSignedUrl(path, 60 * 60 * 24 * 7);
-    const pub = { publicUrl: signed?.signedUrl ?? "" };
-    const url = pub?.publicUrl ?? "";
+    const url = await uploadImmutable(path, blob, "application/pdf");
 
     // سجل تدقيق
     const { data: userRes } = await supabase.auth.getUser();

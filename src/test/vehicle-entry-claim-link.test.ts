@@ -61,7 +61,8 @@ describe("vehicle entry to insurance claim identity", () => {
     expect(conversion.lastIndexOf("assertVehicleEntryClaimLink")).toBeLessThan(conversion.indexOf(".update({ insurance_claim_id:"));
     expect(conversion).toContain("if (linked.error) throw linked.error");
     expect(conversion).toContain("if (!linked.data) throw");
-    expect(conversion).toContain("if (entryLink.error) throw");
-    expect(conversion).toContain("if (!entryLink.data) throw");
+    expect(conversion).toContain("if (entryLink.error || linkedEntry?.insurance_claim_id !== savedClaim.id");
+    expect(conversion).toContain("linkedEntry?.converted_claim_id !== savedClaim.id");
+    expect(conversion).not.toContain('.update({ status: "Converted to Claim"');
   });
 });

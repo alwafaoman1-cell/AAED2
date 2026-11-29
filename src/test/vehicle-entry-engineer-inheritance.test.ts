@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const TENANT = id(1), ENTRY = id(2), VEHICLE = id(3), CUSTOMER = id(4), COMPANY = id(5), EMPLOYEE = id(6), CLAIM = id(7);
-const mock = vi.hoisted(() => ({ entry: null as any, employee: null as any, existing: null as any, inserts: [] as any[], reads: [] as any[] }));
+const mock = vi.hoisted(() => ({ entry: null as any, employee: null as any, existing: null as any, inserts: [] as any[], reads: [] as any[], savedLink: true, entryWrites: 0 }));
 vi.mock("@/lib/cloud/createCloudStore", () => ({ getCurrentTenantId: async () => "00000000-0000-4000-8000-000000000001" }));
 vi.mock("@/i18n", () => ({ default: { language: "en", t: (key: string) => key, addResourceBundle: vi.fn() } }));
 vi.mock("@/lib/i18n/vehicleIntakeWizard", () => ({}));
@@ -26,7 +26,10 @@ vi.mock("@/integrations/supabase/client", () => ({
         if (action === "insert" && table === "insurance_claims") {
           mock.inserts.push(payload); return { data: { id: "00000000-0000-4000-8000-000000000007", claim_number: "CLAIM-1" }, error: null };
         }
-        if (table === "vehicle_entries") return { data: action === "update" ? { id: mock.entry.id } : mock.entry, error: null };
+        if (table === "vehicle_entries") {
+          if (action === "update") mock.entryWrites++;
+          return { data: mock.inserts.length && mock.savedLink ? { ...mock.entry, insurance_claim_id: CLAIM, converted_claim_id: CLAIM } : mock.entry, error: null };
+        }
         if (table === "insurance_claims") return { data: mock.existing, error: null };
         if (table === "insurance_company_employees") {
           mock.reads.push(filters);
@@ -48,7 +51,7 @@ beforeEach(() => {
     entry_number: "ENT-1", arrival_date: "2026-11-24", vehicle_location: "داخل الورشة",
     vehicle_snapshot: { make: "Honda", model: "Accord", plate_number: "61905", plate_letters: "M" }, customer_snapshot: { name: "Visit customer" } };
   mock.employee = { id: EMPLOYEE, tenant_id: TENANT, insurance_company_id: COMPANY, is_active: true };
-  mock.existing = null; mock.inserts = []; mock.reads = [];
+  mock.existing = null; mock.inserts = []; mock.reads = []; mock.savedLink = true; mock.entryWrites = 0;
 });
 
 describe("persisted intake engineer inheritance on new claim conversion", () => {
@@ -59,6 +62,12 @@ describe("persisted intake engineer inheritance on new claim conversion", () => 
     expect(mock.inserts).toHaveLength(1);
     expect(mock.inserts[0]).toMatchObject({ insurance_employee_id: EMPLOYEE, insurance_company_id: COMPANY, vehicle_entry_id: ENTRY, vehicle_id: VEHICLE, customer_id: CUSTOMER, status: "pending" });
     expect(JSON.stringify(mock.entry)).toBe(before);
+    expect(mock.entryWrites).toBe(0);
+  });
+  it("requires both saved visit links before reporting an inserted claim as complete", async () => {
+    mock.savedLink = false;
+    await expect(convertVehicleEntryToClaim(ENTRY)).rejects.toThrow("vehicleVisit.claim_link_conflict");
+    expect(mock.entryWrites).toBe(0);
   });
   it("does not choose a substitute when the intake has no selected officer", async () => {
     mock.entry.insurance_snapshot.employee_id = "";

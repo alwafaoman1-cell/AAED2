@@ -69,6 +69,7 @@ export interface InsuranceClaim {
   work_started_at: string | null;
   work_completed_at: string | null;
   delivered_at: string | null;
+  vehicle_delivered_at?: string | null;
   vehicle_presence_status?: string | null;
   /** Server projection from the linked vehicle visit; never a persisted claim field. */
   list_vehicle_location?: string | null;

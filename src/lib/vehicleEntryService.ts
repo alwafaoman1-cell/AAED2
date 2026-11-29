@@ -949,7 +949,8 @@ export async function createWorkOrderFromVehicleEntry(entryId: string, userId?: 
 
   const vehicle = entry.vehicle || entry.vehicle_snapshot || {};
   const customer = entry.customer || entry.customer_snapshot || {};
-  const arrivalAt = `${entry.arrival_date}T${String(entry.arrival_time || "00:00").slice(0, 5)}:00`;
+  const arrivalAt = entry.arrival_date && entry.arrival_time
+    ? `${entry.arrival_date}T${String(entry.arrival_time).slice(0, 5)}:00+04:00` : null;
   const payload = {
     tenant_id: tenantId,
     customer_id: entry.customer_id,
@@ -1011,7 +1012,7 @@ export async function createWorkOrderFromVehicleEntry(entryId: string, userId?: 
   return { existing: false, work_order_id: (data as any).id, order_number: (data as any).order_number };
 }
 
-export async function convertVehicleEntryToClaim(entryId: string, userId?: string | null) {
+export async function convertVehicleEntryToClaim(entryId: string) {
   const tenantId = await getCurrentTenantId();
   if (!tenantId) throw new Error("تعذر تحديد الورشة الحالية");
   const entry = await getVehicleEntry(entryId);
@@ -1044,6 +1045,7 @@ export async function convertVehicleEntryToClaim(entryId: string, userId?: strin
   if (existing.error) throw existing.error;
   if ((existing.data as any)?.id) {
     assertVehicleEntryClaimLink({ ...entry, tenant_id: tenantId }, existing.data as any);
+    if ((existing.data as any).vehicle_entry_id !== entryId) throw new Error(i18n.t("vehicleVisit.claim_link_conflict"));
     const linked = await supabase
       .from("vehicle_entries" as any)
       .update({ insurance_claim_id: (existing.data as any).id, converted_claim_id: (existing.data as any).id } as any)
@@ -1087,7 +1089,7 @@ export async function convertVehicleEntryToClaim(entryId: string, userId?: strin
     insurance_employee_id: insuranceEmployeeId,
     policy_number: insurance.policy_number || null,
     incident_description: insurance.notes || entry.vehicle_condition?.incident_description || null,
-    workshop_arrival_date: entry.arrival_date,
+    workshop_arrival_date: entry.vehicle_location === "داخل الورشة" ? entry.arrival_date : null,
     vehicle_plate: formatPlate({ plate_letters: vehicle.plate_letters, plate_number: vehicle.plate_number }),
     vehicle_make: vehicle.brand || vehicle.make || null,
     vehicle_model: vehicle.model || null,
@@ -1106,25 +1108,21 @@ export async function convertVehicleEntryToClaim(entryId: string, userId?: strin
   };
   const { data, error } = await supabase.from("insurance_claims" as any).insert(payload as any).select("id,claim_number").single();
   if (error) throw error;
+  const savedClaim = data as unknown as { id?: string; claim_number?: string } | null;
+  if (!isUuid(savedClaim?.id)) throw new Error(i18n.t("vehicleVisit.claim_link_conflict"));
   const entryLink = await supabase
     .from("vehicle_entries" as any)
-    .update({ status: "Converted to Claim", insurance_claim_id: (data as any).id, converted_claim_id: (data as any).id } as any)
+    .select("id,insurance_claim_id,converted_claim_id")
     .eq("tenant_id", tenantId)
     .eq("id", entryId)
-    .is("insurance_claim_id", null)
-    .is("converted_claim_id", null)
-    .select("id")
+    .is("deleted_at", null)
     .maybeSingle();
-  if (entryLink.error) throw new Error(`أُنشئت المطالبة لكن تعذر حفظ ربط نموذج الدخول: ${entryLink.error.message}`);
-  if (!entryLink.data) throw new Error("أُنشئت المطالبة لكن تغير ربط نموذج الدخول أثناء العملية. أعد تحميل الصفحة قبل المتابعة.");
-  await insertVehicleEntryAudit({
-    tenantId,
-    vehicleEntryId: entryId,
-    userId,
-    action: "vehicle_entry.claim_created",
-    newValue: data,
-  });
-  return { existing: false, claim_id: (data as any).id, claim_number: (data as any).claim_number };
+  const linkedEntry = entryLink.data as { insurance_claim_id?: string; converted_claim_id?: string } | null;
+  if (entryLink.error || linkedEntry?.insurance_claim_id !== savedClaim.id
+    || linkedEntry?.converted_claim_id !== savedClaim.id) {
+    throw new Error(i18n.t("vehicleVisit.claim_link_conflict"));
+  }
+  return { existing: false, claim_id: savedClaim.id, claim_number: savedClaim.claim_number };
 }
 
 export const VEHICLE_ENTRY_DECLARATION_AR =

@@ -136,6 +136,14 @@ describe("customer vehicle message center: canonical context and bounded reads",
     claim.customer_id = customerId; order.vehicle_entry_id = id(89); await expect(context()).rejects.toMatchObject({ code: "CUSTOMER_MESSAGE_CONFLICT" });
     order.vehicle_entry_id = entryId; visit.reviewReason = "custody_conflict"; await expect(context()).rejects.toMatchObject({ code: "CUSTOMER_MESSAGE_CONFLICT" });
   });
+  it("loads intake messages for the visit contact without enabling insurance messages for a different financial customer", async () => {
+    claim.customer_id = id(88); claim.vehicle_entry_id = entryId; order.customer_id = id(88);
+    const current = await context();
+    expect(current).toMatchObject({ customerId, separateFinancialCustomer: true });
+    expect(vehicleCustomerMessageAvailability(current, "intake_signature").available).toBe(true);
+    expect(vehicleCustomerMessageAvailability(current, "approval").reason).toBe("RECIPIENT_SCOPE");
+    expect(vehicleCustomerMessageAvailability(current, "order_signature").reason).toBe("RECIPIENT_SCOPE");
+  });
   it("permits a review's explicitly attested original order without relinking or new approval", async () => {
     const sourceEntry = id(50), sourceHandover = id(51);
     entry.vehicle_condition = { review_return: { source_entry_id: sourceEntry, source_handover_id: sourceHandover } }; order.vehicle_entry_id = sourceEntry;

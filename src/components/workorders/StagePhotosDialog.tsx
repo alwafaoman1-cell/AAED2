@@ -157,10 +157,11 @@ export default function StagePhotosDialog({ orderId, open, onClose, updateOrderS
       statusChanged = true;
     }
     try {
-      const saved = await updateWorkOrderInCloud(order!.id, patch);
+      const saved = await updateWorkOrderInCloud(order!.cloudId || order!.id, patch, order!.cloudUpdatedAt);
       setOrder(saved);
       setPending([]);
       setDirty(false);
+      if (saved.operationalSyncPending) toast.warning("حُفظت الصور على أمر العمل. تعذّر تأكيد تحديث السجلات المرتبطة.");
       if (statusChanged) {
         toast.success(`تم الحفظ ✓ — وتم تحديث الحالة تلقائياً إلى "${derivedStatus}"`);
       } else {

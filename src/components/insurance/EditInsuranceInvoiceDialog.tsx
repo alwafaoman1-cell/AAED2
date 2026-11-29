@@ -52,6 +52,7 @@ export default function EditInsuranceInvoiceDialog({ invoice, open, onOpenChange
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [numberChangeReason, setNumberChangeReason] = useState("");
   const [otherFieldsEdited, setOtherFieldsEdited] = useState(false);
+  const [lineItemsEdited, setLineItemsEdited] = useState(false);
   const [invoiceDate, setInvoiceDate] = useState("");
   const [dateChangeReason, setDateChangeReason] = useState("");
   const [lpo, setLpo] = useState("");
@@ -79,6 +80,7 @@ export default function EditInsuranceInvoiceDialog({ invoice, open, onOpenChange
     setInvoiceNumber(invoice.invoice_number || "");
     setNumberChangeReason("");
     setOtherFieldsEdited(false);
+    setLineItemsEdited(false);
     setInvoiceDate(invoice.invoice_date || invoice.issued_at?.slice(0, 10) || new Date().toISOString().slice(0, 10));
     setDateChangeReason("");
     setLpo(invoice.lpo_number || "");
@@ -104,14 +106,17 @@ export default function EditInsuranceInvoiceDialog({ invoice, open, onOpenChange
 
   const addRow = () => {
     setOtherFieldsEdited(true);
+    setLineItemsEdited(true);
     setItems((prev) => [...prev, { description: "", quantity: 1, unit_price: 0 }]);
   };
   const removeRow = (i: number) => {
     setOtherFieldsEdited(true);
+    setLineItemsEdited(true);
     setItems((prev) => prev.filter((_, idx) => idx !== i));
   };
   const updateRow = (i: number, patch: Partial<ItemRow>) => {
     setOtherFieldsEdited(true);
+    setLineItemsEdited(true);
     setItems((prev) => prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   };
 
@@ -149,7 +154,7 @@ export default function EditInsuranceInvoiceDialog({ invoice, open, onOpenChange
       return;
     }
     const cleaned = items.filter((it) => it.description.trim() && (Number(it.quantity) || 0) > 0);
-    if (!cleaned.length) {
+    if (lineItemsEdited && !cleaned.length) {
       toast.error("أضف بنداً واحداً على الأقل");
       return;
     }
@@ -186,11 +191,8 @@ export default function EditInsuranceInvoiceDialog({ invoice, open, onOpenChange
         id: invoice.id,
         updates: {
           invoice_date: invoiceDate,
-          items: cleaned,
-          subtotal,
-          vat,
-          total,
-          lpo_number: lpo.trim() || null,
+          ...(lineItemsEdited ? { items: cleaned, subtotal, vat, total } : {}),
+          ...(lpo !== (invoice.lpo_number || "") ? { lpo_number: lpo.trim() || null } : {}),
           notes: notes.trim() || null,
           due_date: dueDate || null,
           status,

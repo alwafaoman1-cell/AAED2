@@ -23,7 +23,9 @@ describe("vehicle delivery receipt persistence contract", () => {
     expect(dialog).toContain("saveVehicleDeliveryReceiptDraft");
     expect(dialog).toContain("حفظ المسودة");
     expect(dialog).toContain("اعتماد الخروج والتسليم");
-    expect(dialog).toContain("if (!(await handleSave(false))) return");
+    expect(dialog).toContain("const saved = await handleSave(false)");
+    expect(dialog).toContain("if (!saved) return");
+    expect(dialog).toContain("buildDeliveryReceiptData(order, saved)");
   });
 
   it("finalizes and cancels through tenant-scoped RPCs without deleting history", () => {
@@ -74,7 +76,7 @@ describe("vehicle delivery receipt persistence contract", () => {
     const claimDetail = read("src/pages/insurance/InsuranceClaimDetail.tsx");
     const claimDelivery = read("src/components/insurance/ClaimDeliverySection.tsx");
     expect(statusDialog).toContain("onRequestHandover");
-    expect(statusDialog).toContain("اعتماد التسليم يتم فقط من نموذج خروج وتسليم المركبة");
+    expect(statusDialog).toContain("Confirm delivery on the vehicle handover form.");
     expect(claimDetail).toContain("cancelLatestFinalizedVehicleHandover");
     expect(claimDetail).not.toContain("handleConfirmStageChange");
     expect(claimDetail).toContain('setTab("delivery")');

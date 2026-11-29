@@ -32,6 +32,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { formatDateLatin } from "@/lib/numberUtils";
 import { buildPublicUrl } from "@/lib/publicAccessSettingsStore";
+import { insuranceInvoiceError, readInsuranceBillingEvidence } from "@/lib/insuranceInvoiceEligibility";
+import { getClaimEstimateNumberState } from "@/lib/claimEstimateLifecycle";
+import { splitVatInclusiveAmount } from "@/lib/workOrderCosting";
 
 const VAT_RATE = 0.05;
 
@@ -75,7 +78,10 @@ export default function InsuranceEstimates() {
   const invoiceByClaim = useMemo(() => {
     const m = new Map<string, InsuranceInvoice>();
     (invoices || []).forEach((inv) => {
-      if (!m.has(inv.claim_id)) m.set(inv.claim_id, inv);
+      if (inv.status === "cancelled") return;
+      for (const claimId of [inv.claim_id, ...(inv.covered_claim_ids || [])]) {
+        if (!m.has(claimId)) m.set(claimId, inv);
+      }
     });
     return m;
   }, [invoices]);
@@ -103,29 +109,32 @@ export default function InsuranceEstimates() {
   const totalApproved = filtered.reduce((s, c) => s + Number(c.approved_amount || 0), 0);
   const convertedCount = filtered.filter((c) => invoiceByClaim.has(c.id)).length;
 
-  function getClaimItems(c: InsuranceClaim): { description: string; quantity: number; unit_price: number }[] {
+  function getClaimItems(c: InsuranceClaim, subtotal: number): { description: string; quantity: number; unit_price: number }[] {
     const t = (c as any).estimation_type || "lump_sum";
     const upl = (c as any).upl_items as any[] | undefined;
     if (t === "upl" && Array.isArray(upl) && upl.length) {
-      return upl.map((it) => ({
+      const sourceTotal = upl.reduce((sum, it) => sum + (Number(it.quantity) || 1) * (Number(it.unit_price) || 0), 0);
+      if (sourceTotal > 0) return upl.map((it) => ({
         description: String(it.description ?? ""),
         quantity: Number(it.quantity) || 1,
-        unit_price: Number(it.unit_price) || 0,
+        unit_price: Number(((Number(it.unit_price) || 0) * subtotal / sourceTotal).toFixed(3)),
       }));
     }
-    const amount = Number(c.approved_amount) || Number(c.estimated_amount) || 0;
     return [{
       description: `إصلاح أضرار المركبة - مطالبة ${c.claim_number}`,
       quantity: 1,
-      unit_price: amount,
+      unit_price: subtotal,
     }];
   }
 
   async function handlePreviewEstimate(c: InsuranceClaim) {
     try {
+      const reference = await getClaimEstimateNumberState(c.id, true);
+      if (!reference.number || reference.historical_conflict) throw new Error("راجع رقم التقدير التاريخي والوثيقة المخزنة داخل المطالبة.");
       const t = (c as any).estimation_type || "lump_sum";
       const upl = (c as any).upl_items as any[] | undefined;
       const html = getClaimEstimateHtml({
+        estimateNumber: reference.number,
         claimNumber: c.claim_number,
         date: c.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10),
         insuranceCompany: c.insurance_company,
@@ -204,10 +213,12 @@ export default function InsuranceEstimates() {
     }
     setBusyClaimId(c.id);
     try {
-      const items = getClaimItems(c);
-      const subtotal = items.reduce((s, it) => s + it.quantity * it.unit_price, 0);
-      const vat = subtotal * VAT_RATE;
-      const total = subtotal + vat;
+      const evidence = await readInsuranceBillingEvidence(c.id);
+      const breakdown = splitVatInclusiveAmount(evidence.amount, VAT_RATE);
+      const subtotal = breakdown.subtotalBeforeVat;
+      const vat = breakdown.vatAmount;
+      const total = breakdown.totalIncludingVat;
+      const items = getClaimItems(c, subtotal);
 
       const { data: tenant } = await supabase.rpc("get_user_tenant_id");
       if (!tenant) throw new Error("تعذّر التعرف على المستأجر");
@@ -225,12 +236,15 @@ export default function InsuranceEstimates() {
         total,
         paid_amount: 0,
         status: "issued",
+        lpo_number: evidence.lpo_number,
         items,
       });
       // افتح محرر الفاتورة لتعديل الـ L.P.O / الملاحظات / الاستحقاق قبل الإصدار
       setEditInvoice(created as any);
+      return true;
     } catch (e: any) {
-      toast.error(e.message || "فشل التحويل إلى فاتورة");
+      toast.error(insuranceInvoiceError(e));
+      return false;
     } finally {
       setBusyClaimId(null);
     }
@@ -311,8 +325,9 @@ export default function InsuranceEstimates() {
     }
     setBulkBusy(true);
     try {
-      for (const c of eligible) await convertToInvoice(c);
-      toast.success(`تم تحويل ${eligible.length} تقدير إلى فواتير`);
+      let issued = 0;
+      for (const c of eligible) if (await convertToInvoice(c)) issued++;
+      if (issued) toast.success(`تم تحويل ${issued} من ${eligible.length} إلى فواتير`);
       setSelected(new Set());
     } finally {
       setBulkBusy(false);

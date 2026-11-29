@@ -5,11 +5,13 @@ import { isGeneratedColumnWriteError, sanitizeInvoiceGeneratedWritePayload } fro
 import { queryKeys } from "@/lib/queryKeys";
 import { useTranslation } from "react-i18next";
 import { correctIssuedInvoiceNumber, invoiceNumberCorrectionError } from "@/lib/invoiceNumberCorrection";
+import { insuranceInvoiceError, readActiveClaimInsuranceInvoice } from "@/lib/insuranceInvoiceEligibility";
 
 export interface InsuranceInvoice {
   id: string;
   tenant_id: string;
   claim_id: string;
+  covered_claim_ids?: string[];
   invoice_number: string;
   insurance_company_id: string | null;
   insurance_company_name: string;
@@ -37,6 +39,7 @@ export interface InsuranceInvoice {
 export interface InsuranceInvoiceInsert {
   tenant_id: string;
   claim_id: string;
+  covered_claim_ids?: string[];
   insurance_company_id?: string | null;
   insurance_company_name: string;
   vehicle_make?: string | null;
@@ -49,6 +52,7 @@ export interface InsuranceInvoiceInsert {
   status?: "issued" | "partial" | "paid" | "overdue" | "cancelled";
   pdf_url?: string | null;
   invoice_date?: string | null;
+  issued_at?: string;
   due_date?: string | null;
   notes?: string | null;
   lpo_number?: string | null;
@@ -71,88 +75,83 @@ export function useInsuranceInvoices() {
     },
   });
 }
+async function readInvoiceForRequest(tenantId: string, requestKey: string): Promise<InsuranceInvoice | null> {
+  const { data, error } = await supabase
+    .from("insurance_invoices" as any)
+    .select("*")
+    .eq("tenant_id", tenantId)
+    .eq("idempotency_key", requestKey)
+    .neq("status", "cancelled")
+    .maybeSingle();
+  if (error) throw error;
+  return data as unknown as InsuranceInvoice | null;
+}
+
+export async function createInsuranceInvoice(inv: InsuranceInvoiceInsert): Promise<InsuranceInvoice> {
+  // A request key coordinates retries of this write. The database claim lock
+  // separately prevents new requests from duplicating any active invoice.
+  const requestKey = inv.idempotency_key || `insurance-issue:${crypto.randomUUID()}`;
+  if (inv.idempotency_key) {
+    const retry = await readInvoiceForRequest(inv.tenant_id, requestKey);
+    if (retry) return retry;
+  }
+  if (await readActiveClaimInsuranceInvoice(inv.claim_id)) {
+    throw new Error("INSURANCE_INVOICE_ALREADY_EXISTS");
+  }
+
+  const issuedAt = inv.issued_at || new Date().toISOString();
+  const payload = {
+    ...inv,
+    invoice_date: inv.invoice_date || issuedAt.slice(0, 10),
+    idempotency_key: requestKey,
+    invoice_number: "",
+  };
+  let { data, error } = await supabase
+    .from("insurance_invoices" as any)
+    .insert(payload as any)
+    .select()
+    .single();
+  if (error && isGeneratedColumnWriteError(error)) {
+    ({ data, error } = await supabase
+      .from("insurance_invoices" as any)
+      .insert(sanitizeInvoiceGeneratedWritePayload(payload) as any)
+      .select()
+      .single());
+  }
+  if (error) {
+    if (error.code === "23505") {
+      const retry = await readInvoiceForRequest(inv.tenant_id, requestKey);
+      if (retry) return retry;
+    }
+    throw error;
+  }
+
+  const saved = data as unknown as InsuranceInvoice | null;
+  if (!saved?.id || !saved.invoice_number || saved.claim_id !== inv.claim_id) {
+    throw new Error("INSURANCE_INVOICE_SAVE_NOT_CONFIRMED");
+  }
+  return saved;
+}
+
 export function useCreateInsuranceInvoice() {
   const qc = useQueryClient();
+  const { i18n } = useTranslation();
   return useMutation({
-    mutationFn: async (inv: InsuranceInvoiceInsert) => {
-      // 1) إذا أُرسل idempotency_key وكان هناك فاتورة بنفس المفتاح، أرجِعها (طلب مكرر)
-      if (inv.idempotency_key) {
-        const { data: dup } = await supabase
-          .from("insurance_invoices" as any)
-          .select("*")
-          .eq("tenant_id", inv.tenant_id)
-          .eq("idempotency_key", inv.idempotency_key)
-          .maybeSingle();
-        if (dup) return dup as unknown as InsuranceInvoice;
-      }
-
-      // 2) منع تكرار فاتورة نشطة لنفس المطالبة (Single Source of Truth)
-      if (inv.claim_id) {
-        const { data: existing } = await supabase
-          .from("insurance_invoices" as any)
-          .select("id,invoice_number,status")
-          .eq("claim_id", inv.claim_id)
-          .neq("status", "cancelled")
-          .maybeSingle();
-        if (existing) {
-          throw new Error(
-            `يوجد فاتورة نشطة لهذه المطالبة بالفعل (#${(existing as any).invoice_number}). ألغِها أولاً قبل إصدار فاتورة جديدة.`
-          );
-        }
-      }
-
-      // 3) توليد idempotency_key افتراضي إذا لم يُمرَّر (يقفل التكرار حتى بدون مفتاح يدوي)
-      const idem =
-        inv.idempotency_key ??
-        `claim:${inv.claim_id}:total:${Number(inv.total).toFixed(2)}`;
-
-      const issuedAt = (inv as any).issued_at || new Date().toISOString();
-      const payload = {
-        ...inv,
-        invoice_date: inv.invoice_date || String(issuedAt).slice(0, 10),
-        idempotency_key: idem,
-        invoice_number: "",
-      };
-      let { data, error } = await supabase
-        .from("insurance_invoices" as any)
-        .insert(payload as any)
-        .select()
-        .single();
-      if (error && isGeneratedColumnWriteError(error)) {
-        ({ data, error } = await supabase
-          .from("insurance_invoices" as any)
-          .insert(sanitizeInvoiceGeneratedWritePayload(payload) as any)
-          .select()
-          .single());
-      }
-      if (error) {
-        // 23505 = unique_violation → أعد الفاتورة الموجودة بدل الفشل
-        if ((error as any).code === "23505") {
-          const { data: existing } = await supabase
-            .from("insurance_invoices" as any)
-            .select("*")
-            .eq("tenant_id", inv.tenant_id)
-            .or(`idempotency_key.eq.${idem},claim_id.eq.${inv.claim_id}`)
-            .neq("status", "cancelled")
-            .maybeSingle();
-          if (existing) return existing as unknown as InsuranceInvoice;
-        }
-        throw error;
-      }
-      return data as unknown as InsuranceInvoice;
-    },
+    mutationFn: createInsuranceInvoice,
 
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.insuranceInvoices.all });
       qc.invalidateQueries({ queryKey: queryKeys.insuranceClaims.all });
+      qc.invalidateQueries({ queryKey: ["claim_active_invoice"] });
       toast.success("تم إصدار الفاتورة");
     },
-    onError: (e: any) => toast.error(e.message),
+    onError: (e) => toast.error(insuranceInvoiceError(e, i18n.language.startsWith("en"))),
   });
 }
 
 export function useUpdateInsuranceInvoice() {
   const qc = useQueryClient();
+  const { i18n } = useTranslation();
   return useMutation({
     mutationFn: async ({ id, updates }: { id: string; updates: Partial<InsuranceInvoiceInsert> }) => {
       const payload = updates as any;
@@ -182,7 +181,7 @@ export function useUpdateInsuranceInvoice() {
       qc.invalidateQueries({ queryKey: queryKeys.insuranceInvoices.all });
       toast.success("تم تحديث الفاتورة");
     },
-    onError: (e: any) => toast.error(e.message),
+    onError: (e) => toast.error(insuranceInvoiceError(e, i18n.language.startsWith("en"))),
   });
 }
 

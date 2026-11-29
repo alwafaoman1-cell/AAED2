@@ -50,7 +50,7 @@ export const VehicleVisitInlineActions=forwardRef<VehicleVisitInlineActionHandle
         }else if(action==='claim'||action==='order'){
           if(!canPrepare||entry?._claimOnly||closed)throw new Error(t('vehicleVisitWorkspace.readOnly'));
           if(action==='claim'){
-            const saved=await convertVehicleEntryToClaim(entry.id,user?.id);
+            const saved=await convertVehicleEntryToClaim(entry.id);
             if(!saved.claim_id)throw new Error(t('vehicleVisitWorkspace.failed'));
           }else{
             const saved=await createWorkOrderFromVehicleEntry(entry.id,user?.id);

@@ -237,7 +237,7 @@ function insuranceReason(order: WorkOrder) {
 }
 
 
-function buildWorkOrderHtml(order: WorkOrder, render: typeof import("@/lib/pdfGenerator")["getWorkOrderHtml"]) {
+function buildWorkOrderHtml(order: WorkOrder, render: typeof import("@/lib/pdfGenerator")["getWorkOrderHtml"], language: "ar" | "en") {
   return render({
     orderNumber: order.displayNumber || order.id, date: order.entryDate, customerName: order.customer,
     workOrderType: resolveWorkOrderType(order),
@@ -253,7 +253,19 @@ function buildWorkOrderHtml(order: WorkOrder, render: typeof import("@/lib/pdfGe
     workItems: order.workItems,
     partsNeeded: order.partsNeeded,
     photos: (order.photos || []).map(p => ({ phase: p.phase, dataUrl: p.dataUrl, caption: p.caption })),
+  }, language);
+}
+
+function buildWorkOrderBatchHtml(orders: WorkOrder[], render: typeof import("@/lib/pdfGenerator")["getWorkOrderHtml"], language: "ar" | "en") {
+  const documents = orders.map(order => buildWorkOrderHtml(order, render, language));
+  const stylesheet = documents[0]?.match(/<style>[\s\S]*?<\/style>/)?.[0] ?? "";
+  const pages = documents.map(html => {
+    const body = html.match(/<body[^>]*>([\s\S]*)<\/body>/)?.[1];
+    if (!body?.trim()) throw new Error(language === "ar" ? "تعذر تجهيز مستند أمر العمل للطباعة" : "Could not prepare a work order for printing.");
+    return body;
   });
+  const title = language === "ar" ? "طباعة أوامر العمل" : "Work order print";
+  return `<!DOCTYPE html><html lang="${language}" dir="${language === "ar" ? "rtl" : "ltr"}"><head><meta charset="UTF-8"><title>${title}</title>${stylesheet}</head><body>${pages.join('<div style="break-after:page;page-break-after:always"></div>')}</body></html>`;
 }
 
 export default function WorkOrders() {
@@ -654,15 +666,15 @@ export default function WorkOrders() {
     await withActionOrder(order, async (full) => {
       // Printing stored work-order data must not create or require a customer portal.
       const { getWorkOrderHtml } = await import("@/lib/pdfGenerator");
-      setPreviewHtml(buildWorkOrderHtml(full, getWorkOrderHtml));
-      setPreviewTitle(`أمر عمل ${full.id}`);
+      setPreviewHtml(buildWorkOrderHtml(full, getWorkOrderHtml, isArabic ? "ar" : "en"));
+      setPreviewTitle(isArabic ? `أمر عمل ${full.id}` : `Work order ${full.id}`);
       setShowPreview(true);
     });
   }
 
   async function handlePrintAllFiltered() {
     if (filteredResultCount === 0) {
-      toast.error("لا توجد أوامر للطباعة");
+      toast.error(isArabic ? "لا توجد أوامر للطباعة" : "There are no work orders to print");
       return;
     }
     const matchingOrders = await fetchAllMatchingOrders();
@@ -671,18 +683,8 @@ export default function WorkOrders() {
       return;
     }
     const { getWorkOrderHtml } = await import("@/lib/pdfGenerator");
-    // Print stack: each order on its own page
-    const combined = matchingOrders.map(o => {
-      const html = buildWorkOrderHtml(o, getWorkOrderHtml);
-      // Extract body content only
-      const match = html.match(/<body[^>]*>([\s\S]*)<\/body>/);
-      return match ? match[1] : html;
-    }).join('<div style="page-break-after:always"></div>');
-    const wrapper = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/><title>طباعة جماعية</title>${
-      buildWorkOrderHtml(matchingOrders[0], getWorkOrderHtml).match(/<style>[\s\S]*?<\/style>/)?.[0] || ''
-    }</head><body>${combined}</body></html>`;
-    setPreviewHtml(wrapper);
-    setPreviewTitle(`طباعة ${matchingOrders.length} أمر عمل`);
+    setPreviewHtml(buildWorkOrderBatchHtml(matchingOrders, getWorkOrderHtml, isArabic ? "ar" : "en"));
+    setPreviewTitle(isArabic ? `طباعة ${matchingOrders.length} أمر عمل` : `Print work orders (${matchingOrders.length})`);
     setShowPreview(true);
   }
 
@@ -780,7 +782,7 @@ export default function WorkOrders() {
             <MessageCircle size={14} /> واتساب
           </Button>
           <Button size="sm" variant="ghost" onClick={() => void runListTask(handlePrintAllFiltered)} className="h-9 gap-1.5 text-foreground">
-            <Printer size={14} /> طباعة الكل ({filteredResultCount})
+            <Printer size={14} /> {isArabic ? "طباعة الكل" : "Print all"} ({filteredResultCount})
           </Button>
           <Button
             size="sm"
@@ -1211,7 +1213,7 @@ export default function WorkOrders() {
                           <QrCode size={14} className="text-primary" /> رمز QR
                         </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => handlePreview(order)} className="gap-2 cursor-pointer">
-                          <Printer size={14} className="text-primary" /> طباعة / PDF
+                          <Printer size={14} className="text-primary" /> {isArabic ? "طباعة / PDF" : "Print / PDF"}
                         </DropdownMenuItem>
                         {resolveWorkOrderType(order) === "insurance" && <DropdownMenuItem
                           onClick={() => {
@@ -1443,7 +1445,13 @@ export default function WorkOrders() {
       {actionBusy && <div role="status" className="fixed bottom-4 start-4 z-50 flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-sm shadow-sm"><Loader2 size={16} className="animate-spin" />{t("common.loading")}</div>}
       <Suspense fallback={<div role="status" className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}>
       {showPreview && <PdfPreviewDialog open={showPreview} onOpenChange={setShowPreview} htmlContent={previewHtml} title={previewTitle} />}
-      {showStatus && <WorkOrderStatusDialog order={statusOrder} open={showStatus} onOpenChange={setShowStatus} onUpdated={() => void workOrdersPageQuery.refetch()} />}
+      {showStatus && <WorkOrderStatusDialog order={statusOrder} open={showStatus} onOpenChange={setShowStatus}
+        onUpdated={() => void workOrdersPageQuery.refetch()}
+        onRequestHandover={() => {
+          if (!statusOrder) return;
+          setShowStatus(false);
+          navigate(`/work-orders/${encodeURIComponent(statusOrder.displayNumber || statusOrder.id)}/delivery`, { state: { returnTo: "/work-orders" } });
+        }} />}
       {qrOrder && <QrLabel order={qrOrder} open={!!qrOrder} onClose={() => setQrOrder(null)} />}
       {photosOrderId && <StagePhotosDialog orderId={photosOrderId} open={!!photosOrderId} onClose={() => { setPhotosOrderId(null); void workOrdersPageQuery.refetch(); }} />}
       {expenseOrder && <WorkOrderExpenseDialog
@@ -1587,20 +1595,12 @@ export default function WorkOrders() {
             const ords = await selectedActionOrders();
             if (ords.length === 0) return;
             const { getWorkOrderHtml } = await import("@/lib/pdfGenerator");
-            const combined = ords.map(o => {
-              const html = buildWorkOrderHtml(o, getWorkOrderHtml);
-              const m = html.match(/<body[^>]*>([\s\S]*)<\/body>/);
-              return m ? m[1] : html;
-            }).join('<div style="page-break-after:always"></div>');
-            const wrapper = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/><title>طباعة جماعية</title>${
-              buildWorkOrderHtml(ords[0], getWorkOrderHtml).match(/<style>[\s\S]*?<\/style>/)?.[0] || ''
-            }</head><body>${combined}</body></html>`;
-            setPreviewHtml(wrapper);
-            setPreviewTitle(`طباعة ${ords.length} أمر عمل`);
+            setPreviewHtml(buildWorkOrderBatchHtml(ords, getWorkOrderHtml, isArabic ? "ar" : "en"));
+            setPreviewTitle(isArabic ? `طباعة ${ords.length} أمر عمل` : `Print work orders (${ords.length})`);
             setShowPreview(true);
           })}
         >
-          <Printer size={14} /> طباعة
+          <Printer size={14} /> {isArabic ? "طباعة" : "Print"}
         </Button>
         <Button
           size="sm"

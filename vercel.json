@@ -1,7 +1,8 @@
 {
   "git": {
     "deploymentEnabled": {
-      "codex/finance-security-development": false
+      "codex/finance-security-development": false,
+      "codex/vehicle-cycle-production-20261129": false
     }
   },
   "daemons": {

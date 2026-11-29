@@ -65,6 +65,7 @@ async function mirrorUnifiedOperationalState(params: {
   claimId?: string | null;
   workOrderId?: string | null;
   patch: UnifiedOperationalPatch;
+  confirmedWorkOrderSource?: boolean;
 }) {
   const { tenantId, claimId, workOrderId, patch } = params;
 
@@ -103,15 +104,16 @@ async function mirrorUnifiedOperationalState(params: {
 
   const writes: Array<PromiseLike<any>> = [];
   if (claimId && Object.keys(claimUpdates).length) {
-    writes.push(
-      supabase
+    const write = supabase
         .from("insurance_claims" as any)
         .update(claimUpdates)
         .eq("tenant_id", tenantId)
-        .eq("id", claimId),
-    );
+        .eq("id", claimId);
+    if (params.confirmedWorkOrderSource) {
+      writes.push(write.select("id").single());
+    } else writes.push(write);
   }
-  if (workOrderId && Object.keys(workOrderUpdates).length) {
+  if (workOrderId && !params.confirmedWorkOrderSource && Object.keys(workOrderUpdates).length) {
     writes.push(
       supabase
         .from("job_orders" as any)
@@ -123,6 +125,9 @@ async function mirrorUnifiedOperationalState(params: {
 
   const results = await Promise.allSettled(writes);
   for (const result of results) {
+    if (params.confirmedWorkOrderSource && (result.status === "rejected" || result.value?.error)) {
+      throw result.status === "rejected" ? result.reason : result.value.error;
+    }
     if (result.status === "rejected") {
       console.warn("[unified claim/work-order mirror] skipped", result.reason);
       continue;
@@ -217,6 +222,7 @@ export async function upsertUnifiedOperationalState(params: {
     claimId: record.claim_id,
     workOrderId: record.work_order_id,
     patch: params.patch,
+    confirmedWorkOrderSource: params.changedFrom === "work_order",
   });
   return record;
 }

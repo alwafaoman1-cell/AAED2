@@ -9,6 +9,7 @@ import { hasConfirmedVehicleEntryWorkOrderLink } from "@/lib/vehicleEntryWorkOrd
 import { normalizePhone } from "@/lib/phoneUtils";
 import { readSystemPreferences } from "@/lib/systemPreferences";
 import { isUuid } from "@/lib/uuid";
+import { isVehicleVisitAwaitingArrival } from "@/lib/vehicleVisitIntake";
 import { sendUnifiedMessage } from "./messagingService";
 import i18n from "@/i18n";
 import "@/lib/i18n/vehicleVisitMessages";
@@ -18,6 +19,7 @@ export type VehicleVisitMessageKind = "approval" | "entry_receipt" | "temporary_
 export interface VehicleVisitMessageContext {
   tenantId: string; entryId: string | null; claimId: string | null; workOrderId: string | null;
   customerId: string | null; vehicleId: string; customerName: string; phone: string;
+  awaitingArrivalDraft?: boolean; separateFinancialCustomer?: boolean;
   entryNumber: string; claimNumber: string; workOrderNumber: string; plate: string; vehicle: string;
   vehicleMake?: string; vehicleModel?: string; vehicleYear?: string | number;
   presence: "in_workshop" | "with_customer"; claimStatus: string; approved: boolean;
@@ -60,7 +62,7 @@ export async function loadVehicleVisitMessageContext(selection: VehicleVisitMess
   const entryId = selection.entryId || linked?.entryId || null;
   const visit = entryId ? await getVehicleVisitDetail(entryId, { includeOperationalFile: false }) : null;
   if (entryId && (!visit || visit.entry.tenant_id !== tenantId || visit.reviewReason || visit.hasFinalHandover
-    || visit.entry.status === "Cancelled" || visit.entry.status === "Draft")) fail("CONFLICT");
+    || visit.entry.status === "Cancelled" || (visit.entry.status === "Draft" && !isVehicleVisitAwaitingArrival(visit.entry)))) fail("CONFLICT");
   const entry = visit?.entry;
   if (entry?.insurance_claim_id && entry?.converted_claim_id && entry.insurance_claim_id !== entry.converted_claim_id) fail("CONFLICT");
   const claimId = entry?.insurance_claim_id || entry?.converted_claim_id || selection.claimId || null;
@@ -147,6 +149,8 @@ export async function loadVehicleVisitMessageContext(selection: VehicleVisitMess
     approvedAmount: Number(claim?.approved_amount || 0), estimatedAmount: Number(claim?.estimated_amount || 0),
     approvalEvent: claim?.approved_at || claim?.insurance_approved_at || "approved",
     entryIssued: Boolean(entry && ["Issued", "Converted to Claim", "Converted to Work Order"].includes(entry.status) && entry.issued_at),
+    ...(entry?.status === "Draft" && isVehicleVisitAwaitingArrival(entry) ? { awaitingArrivalDraft: true } : {}),
+    ...(entry && claim?.customer_id && claim.customer_id !== entry.customer_id ? { separateFinancialCustomer: true } : {}),
     entryUpdatedAt: entry?.updated_at || "", claimUpdatedAt: claim?.updated_at || "", releaseId: release?.id || null, releaseNumber: release?.release_number || "",
     releaseFinalized: Boolean(release?.released_at && presence === "with_customer"), noEntry: !entryId,
     legacyApprovalState,...(signatureRelease?{signatureRelease}:{}),
@@ -169,6 +173,7 @@ export function buildVehicleVisitMessageDraft(context: VehicleVisitMessageContex
   const phone=kind==='temporary_release_signature'?context.signatureRelease?.recipientPhone||'':context.phone;
   if (!/^[1-9]\d{7,14}$/.test(phone)) fail("PHONE");
   if (kind === "approval" && (!context.claimId || !context.approved)) fail("PENDING_APPROVAL");
+  if (kind === "approval" && context.separateFinancialCustomer) fail("RECIPIENT_SCOPE");
   if (kind === "entry_receipt" && (!context.entryId || !context.entryIssued || context.presence !== "in_workshop" || !url)) fail("ENTRY_REQUIRED");
   if (kind === "temporary_release" && (!context.entryId || !context.releaseId || !context.releaseFinalized || context.presence !== "with_customer" || !url)) fail("RELEASE_REQUIRED");
   if(kind==='temporary_release_signature'&&(!context.entryId||context.presence!=='in_workshop'||context.signatureRelease?.status!=='awaiting_signature'||!context.signatureRelease.complete||!url))fail('RELEASE_SIGNATURE_REQUIRED');
@@ -181,8 +186,10 @@ export function buildVehicleVisitMessageDraft(context: VehicleVisitMessageContex
 export async function prepareVehicleVisitMessage(selection: VehicleVisitMessageSelection, kind: VehicleVisitMessageKind, language: "ar" | "en", expectedTenant: string): Promise<VehicleVisitMessageDraft> {
   const context = await loadVehicleVisitMessageContext(selection, expectedTenant);
   // Claim-only arrival coordination remains available without inventing an intake visit.
-  if (kind === "approval" && !context.entryId) return buildVehicleVisitMessageDraft(context, kind, language);
+  if (kind === "approval" && (!context.entryId || context.awaitingArrivalDraft))
+    return buildVehicleVisitMessageDraft(context, kind, language);
   if (kind === "approval" && !context.approved) fail("PENDING_APPROVAL");
+  if (kind === "approval" && context.separateFinancialCustomer) fail("RECIPIENT_SCOPE");
   if (kind === "entry_receipt" && (!context.entryIssued || context.presence !== "in_workshop" || !context.entryId)) fail("ENTRY_REQUIRED");
   if (kind === "temporary_release" && (!context.entryId || !context.releaseId || !context.releaseFinalized || context.presence !== "with_customer")) fail("RELEASE_REQUIRED");
   if(kind==='temporary_release_signature'&&(!context.entryId||context.presence!=='in_workshop'||!context.signatureRelease?.complete))fail('RELEASE_SIGNATURE_REQUIRED');
@@ -212,7 +219,9 @@ export async function sendVehicleVisitMessage(draft: VehicleVisitMessageDraft, r
   buildVehicleVisitMessageDraft(current, draft.kind, draft.language, draft.url);
   const result = await sendUnifiedMessage({ channel: "whatsapp", body: reviewedBody.trim(), recipientPhone: draft.kind==='temporary_release_signature'?current.signatureRelease!.recipientPhone:current.phone,
     templateType: `vehicle_visit_${draft.kind}`, idempotencyKey: draft.idempotencyKey,
-    customerId: current.customerId, vehicleId: current.vehicleId, workOrderId: current.workOrderId, claimId: current.claimId,
+    customerId: current.customerId, vehicleId: current.vehicleId,
+    workOrderId: current.separateFinancialCustomer ? null : current.workOrderId,
+    claimId: current.separateFinancialCustomer ? null : current.claimId,
     shortLink: draft.url });
   if (!result.ok || !["sent", "delivered", "read"].includes(result.status || "")) throw new Error(result.error || "VISIT_MESSAGE_PROVIDER_UNCONFIRMED");
   return result;
