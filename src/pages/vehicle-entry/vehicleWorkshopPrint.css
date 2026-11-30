@@ -1,0 +1,45 @@
+@media print {
+  body:has(.vehicle-center-page[data-workshop-view]),
+  .min-h-screen:has(> main .vehicle-center-page[data-workshop-view]),
+  main:has(.vehicle-center-page[data-workshop-view]) {
+    min-height: 0;
+    margin: 0;
+    background: white;
+  }
+
+  .min-h-screen:has(> main .vehicle-center-page[data-workshop-view]) > :not(main),
+  main:has(.vehicle-center-page[data-workshop-view]) > :not(:has(.vehicle-center-page[data-workshop-view])),
+  .vehicle-center-page[data-workshop-view] [data-workshop-print-control],
+  .vehicle-center-page[data-workshop-view] [role="tabpanel"] colgroup :is(col:first-child, col:last-child),
+  .vehicle-center-page[data-workshop-view] [role="tabpanel"] tr > :last-child {
+    display: none !important;
+  }
+
+  main:has(.vehicle-center-page[data-workshop-view]) > :has(.vehicle-center-page[data-workshop-view]) {
+    padding: 0;
+  }
+
+  .vehicle-center-page[data-workshop-view] {
+    color-scheme: light;
+    --background: 0 0% 100%;
+    --card: 0 0% 100%;
+    --foreground: 220 18% 14%;
+    --card-foreground: 220 18% 14%;
+    --muted: 215 22% 92%;
+    --muted-foreground: 220 15% 32%;
+    --primary: 36 90% 26%;
+    --border: 215 15% 80%;
+    color: hsl(var(--foreground));
+  }
+
+  .vehicle-center-page[data-workshop-view] [role="tabpanel"],
+  .vehicle-center-page[data-workshop-view] [role="tabpanel"] > div {
+    overflow: visible;
+    box-shadow: none;
+  }
+
+  .vehicle-center-page[data-workshop-view] tr,
+  .vehicle-center-page[data-workshop-view] article {
+    break-inside: avoid;
+  }
+}

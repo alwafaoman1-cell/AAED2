@@ -196,6 +196,8 @@
     "pmCard": "بطاقة"
   },
   "common": {
+    "rowsPerPage": "عدد الصفوف",
+    "of": "من",
     "save": "حفظ",
     "cancel": "إلغاء",
     "delete": "حذف",

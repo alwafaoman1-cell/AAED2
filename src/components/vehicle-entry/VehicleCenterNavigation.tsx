@@ -28,16 +28,16 @@ export function VehicleCenterNavigation({ active, counts, label, onChange }: {
         onClick={() => onChange(tab)}><span>{label(tab)}</span><span className="tabular-nums">{counts?.[tab] ?? "—"}</span></button>)}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <DropdownMenu dir={i18n.dir()}><DropdownMenuTrigger asChild><Button id="vehicle-entry-records" variant="outline" size="sm" className="min-h-9 gap-2 text-xs sm:text-sm"
+      <DropdownMenu dir={i18n.dir()}><DropdownMenuTrigger asChild><Button id="vehicle-entry-records" variant="outline" size="sm" className="min-h-11 gap-2 text-xs sm:text-sm"
         aria-controls={!isLocation && isRecord ? "vehicle-entry-panel" : undefined}>
         {t("vehicleCenterMobile.records")} <span className="tabular-nums">{counts ? counts.delivered + counts.cancelled : "—"}</span>{isRecord && <span>· {label(active)}</span>}<ChevronDown className="h-4 w-4" aria-hidden="true" />
       </Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="print:hidden">
         <DropdownMenuRadioGroup value={active} onValueChange={tab => onChange(tab as VehicleCenterTab)}>
-          {CENTER_RECORD_TABS.map(tab => <DropdownMenuRadioItem key={tab} value={tab} className="gap-3"><span>{label(tab)}</span><span className="ms-auto tabular-nums">{counts?.[tab] ?? "—"}</span></DropdownMenuRadioItem>)}
+          {CENTER_RECORD_TABS.map(tab => <DropdownMenuRadioItem key={tab} value={tab} className="min-h-11 gap-3"><span>{label(tab)}</span><span className="ms-auto tabular-nums">{counts?.[tab] ?? "—"}</span></DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent></DropdownMenu>
       <Button id="vehicle-entry-review" variant="outline" size="sm" aria-pressed={active === "needs_review"} aria-controls="vehicle-entry-panel"
-        className={`min-h-9 gap-2 text-xs sm:text-sm ${active === "needs_review" ? "border-warning bg-warning/10 text-foreground" : "border-warning/40 text-foreground hover:bg-warning/5"}`}
+        className={`min-h-11 gap-2 text-xs sm:text-sm ${active === "needs_review" ? "border-warning bg-warning/10 text-foreground" : "border-warning/40 text-foreground hover:bg-warning/5"}`}
         onClick={() => onChange("needs_review")}><ShieldAlert className="h-4 w-4 text-warning" aria-hidden="true" />{label("needs_review")}<span className="tabular-nums">{counts?.needs_review ?? "—"}</span></Button>
     </div>
     {!isLocation && <h2 className="text-sm font-semibold" id="vehicle-entry-secondary-label">{label(active)} ({counts?.[active] ?? "—"})</h2>}

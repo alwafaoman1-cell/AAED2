@@ -196,6 +196,8 @@
     "pmCard": "Card"
   },
   "common": {
+    "rowsPerPage": "Rows per page",
+    "of": "of",
     "save": "Save",
     "cancel": "Cancel",
     "delete": "Delete",

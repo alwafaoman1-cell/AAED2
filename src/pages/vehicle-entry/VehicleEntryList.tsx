@@ -1,8 +1,8 @@
 import { lazy,Suspense,useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { CarFront, FileSpreadsheet, Filter, LayoutGrid, List, Loader2, MoreHorizontal, Plus, Printer, Search } from "lucide-react";
+import { CarFront, FileSpreadsheet, Filter, LayoutGrid, List, Loader2, Plus, Printer, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,22 +17,27 @@ import "@/i18n/vehicleCenterUpgrade";
 import "@/lib/i18n/vehicleVisitWorkspace";
 import "@/lib/i18n/vehicleCenterMobile";
 import { getEntryRearThumbnailUrls } from "@/lib/vehicleRearThumbnails";
-import { VehicleRearThumbnail } from "@/components/vehicles/VehicleRearThumbnail";
 import { VehicleEntryStartChoices } from "@/components/vehicle-entry/VehicleEntryStartChoices";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { VehicleCenterCard } from "@/components/vehicle-entry/VehicleCenterCard";
-import { VehicleCenterRowActions } from "@/components/vehicle-entry/VehicleCenterRowActions";
+import { VehicleCenterTable } from "@/components/vehicle-entry/VehicleCenterTable";
+import { WorkshopMonthlyActivity, WorkshopStageSummary } from "@/components/vehicle-entry/VehicleWorkshopOverview";
+import { formatWorkshopMonth } from "@/lib/i18n/vehicleWorkshop";
+import "@/lib/i18n/vehicleCenterRefresh";
 import { VehicleCenterNavigation } from "@/components/vehicle-entry/VehicleCenterNavigation";
 import { CENTER_LOCATION_TABS, CENTER_WORK_STAGES, type VehicleCenterActionRequest } from "@/lib/vehicleCenterPresentation";
 import WorkflowRequirementsBanner from "@/components/WorkflowRequirementsBanner";
 import { useWorkflowRequirements } from "@/hooks/useWorkflowRequirements";
 import { isVehicleVisitAwaitingArrival } from "@/lib/vehicleVisitIntake";
 import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
+import { listVehicleWorkshopActivityYears, listVehicleWorkshopMonthlyActivity, type VehicleWorkshopActivityMetric } from "@/lib/vehicleWorkshopMonthlyActivity";
+import { workshopDateTime } from "@/lib/workshopDateTime";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useVehicleLabelSelection } from "@/hooks/useVehicleLabelSelection";
-import { VehicleEntryLabelActions, VehicleLabelCheckbox } from "@/components/vehicle-entry/VehicleEntryLabelActions";
+import { VehicleEntryLabelActions } from "@/components/vehicle-entry/VehicleEntryLabelActions";
+import "./vehicleWorkshopPrint.css";
 const VehicleVisitQuickActionDialog=lazy(()=>import('./VehicleVisitQuickActionDialog').then(m=>({default:m.VehicleVisitQuickActionDialog})));
 
 export default function VehicleEntryList() {
@@ -53,6 +58,10 @@ export default function VehicleEntryList() {
   const [entryPurpose, setEntryPurpose] = useState<"workshop" | "inspection" | null>(null);
   const [exporting, setExporting] = useState(false);
   const [stageFilter, setStageFilter] = useState<VisitStage | "all">("all");
+  const [currentWorkshopYear] = useState(() => Number(workshopDateTime(new Date()).date.slice(0, 4)));
+  const [year, setYear] = useState(currentWorkshopYear);
+  const [metric, setMetric] = useState<VehicleWorkshopActivityMetric>("arrival");
+  const [month, setMonth] = useState<number | null>(null);
   const [view, setView] = useState<"list" | "kanban">("list");
   const [technician, setTechnician] = useState("all");
   const [location, setLocation] = useState("all");
@@ -62,11 +71,19 @@ export default function VehicleEntryList() {
   const [quickActionRow, setQuickActionRow] = useState<any | null>(null);
   const [pageState, setPageState] = useState({ key: "", page: 1 });
   const [pageSize, setPageSize] = useState(30);
+  const isWorkshop = activeTab === "in_workshop";
+  const activeMonth = isWorkshop ? month : null;
+  // Intersect with the manual dates without altering those input values.
+  const monthPrefix = activeMonth === null ? "" : `${year}-${String(activeMonth).padStart(2, "0")}`;
+  const monthFrom = monthPrefix ? `${monthPrefix}-01` : "";
+  const monthTo = activeMonth === null ? "" : `${monthPrefix}-${new Date(Date.UTC(year, activeMonth, 0)).getUTCDate()}`;
+  const effectiveFrom = monthFrom > from ? monthFrom : from;
+  const effectiveTo = monthTo && (!to || monthTo < to) ? monthTo : to;
   const filters: VehicleCenterFilters = useMemo(() => ({
-    search: search.trim(), status, from, to, technician,
+    search: search.trim(), status, from: effectiveFrom, to: effectiveTo, technician,
     location: location as VehicleCenterFilters["location"],
     minDays: Math.max(0, Math.floor(Number(minDays) || 0)), stage: activeTab === "in_workshop" ? stageFilter : "all",
-  }), [search, status, from, to, technician, location, minDays, stageFilter, activeTab]);
+  }), [search, status, effectiveFrom, effectiveTo, technician, location, minDays, stageFilter, activeTab]);
   const scopeKey = JSON.stringify([profile?.tenant_id, activeTab, filters, pageSize]);
   const page = pageState.key === scopeKey ? pageState.page : 1;
   const setPage = (value: number) => setPageState({ key: scopeKey, page: value });
@@ -83,6 +100,21 @@ export default function VehicleEntryList() {
       setPageState({ key: scopeKey, page: Math.max(1, Math.ceil(data.total / pageSize)) });
     }
   }, [data, page, pageSize, scopeKey, pageState.key]);
+  const activityTenant = profile?.tenant_id;
+  const activityReader = profile?.user_id;
+  const showActivity = isWorkshop && Boolean(activityTenant && activityReader) && profile?.role !== "accountant";
+  const activityYears = useQuery({
+    queryKey: ["vehicle_visit", "workshop_activity_years", activityTenant, activityReader],
+    queryFn: ({ signal }) => listVehicleWorkshopActivityYears({ tenantId: activityTenant!, signal }),
+    enabled: showActivity,
+    staleTime: 5 * 60_000,
+  });
+  const activity = useQuery({
+    queryKey: ["vehicle_visit", "workshop_activity", activityTenant, activityReader, year, metric],
+    queryFn: ({ signal }) => listVehicleWorkshopMonthlyActivity({ tenantId: activityTenant!, year, metric, signal }),
+    enabled: showActivity,
+    staleTime: 60_000,
+  });
   const rows = useMemo(() => (data?.items || []).map((visit) => ({
     ...visit.entry, _visitStage: visit.operationalStage, _reviewReason: visit.reviewReason, _hasFinalHandover: visit.hasFinalHandover,
     _canRegisterEntry: ["with_customer", "awaiting_arrival"].includes(activeTab) && (visit.hasSignedTemporaryRelease || isVehicleVisitAwaitingArrival(visit.entry)) && !visit.reviewReason,
@@ -109,9 +141,13 @@ export default function VehicleEntryList() {
   };
   const stageLabel = (stage: VisitStage) => t(activeTab === "awaiting_arrival" && stage === "arrived" ? "vehicleEntryLabels:awaiting" : `vehicleVisit.${stage}`);
   const advancedFilterCount = [status !== "all", Boolean(from), Boolean(to), technician !== "all", location !== "all", Number(minDays) > 0].filter(Boolean).length;
-  const hasFilters = advancedFilterCount > 0 || Boolean(search.trim()) || (activeTab === "in_workshop" && stageFilter !== "all");
+  const stageChip = isWorkshop && stageFilter !== "all" ? stageLabel(stageFilter) : "";
+  const monthChip = activeMonth === null ? "" : t("vehicleWorkshop.monthFilter", {
+    month: formatWorkshopMonth(i18n.language, activeMonth), year: new Intl.NumberFormat(i18n.language, { useGrouping: false }).format(year),
+  });
+  const hasFilters = advancedFilterCount > 0 || Boolean(search.trim() || stageChip || monthChip);
   function clearFilters() {
-    setSearch(""); setStatus("all"); setFrom(""); setTo(""); setTechnician("all"); setLocation("all"); setMinDays(""); setStageFilter("all");
+    setSearch(""); setStatus("all"); setFrom(""); setTo(""); setTechnician("all"); setLocation("all"); setMinDays(""); setStageFilter("all"); setMonth(null);
   }
 
   function chooseTab(value: string) {
@@ -139,7 +175,7 @@ export default function VehicleEntryList() {
   async function exportExcel() {
     setExporting(true);
     try {
-      const exportMatches = (await listAllMatchingVehicleCenter({ tab: activeTab, filters })).map((visit) => ({
+      const exportMatches = (await listAllMatchingVehicleCenter({ tab: activeTab, filters, expectedScopeToken: data?.scopeToken })).map((visit) => ({
         ...visit.entry, _visitStage: visit.operationalStage, _reviewReason: visit.reviewReason,
       }));
       const XLSX = await import("xlsx");
@@ -175,8 +211,9 @@ export default function VehicleEntryList() {
       ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: exportRows.length, c: header.length - 1 } }) };
       ws["!cols"] = header.map((h, i) => ({ wch: Math.max(12, h.length + 2, ...exportRows.map((r) => String(r[i] || "").length + 2)) }));
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Vehicle Entries");
-      XLSX.writeFile(wb, `Vehicle_Entry_Receipts_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      wb.Workbook = { Views: [{ RTL: i18n.dir() === "rtl" }] };
+      XLSX.utils.book_append_sheet(wb, ws, t("vehicleWorkshop.exportSheet"));
+      XLSX.writeFile(wb, t("vehicleWorkshop.exportFile") + "_" + workshopDateTime(new Date()).date + ".xlsx");
     } catch (cause) {
       toast.error((cause as Error)?.message === "VEHICLE_CENTER_EXPORT_CHANGED"
         ? t("vehicleCenterUpgrade:exportChanged") : (cause as Error)?.message || t("vehicleEntry.exportFailed"));
@@ -198,58 +235,12 @@ export default function VehicleEntryList() {
       </section>)}</div>;
     }
     if (isMobile) return <div className="grid min-w-0 gap-3 p-3">{displayRows.map(renderCard)}</div>;
-    return (
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="bg-muted/60">
-            <tr className="text-start">
-              <th scope="col" className="p-3 print:hidden"><Checkbox aria-label={t("vehicleEntryLabels:page")} checked={labels.pageChecked} disabled={labels.printing || !displayRows.length} onCheckedChange={(value) => labels.togglePage(value === true)} /></th>
-              {["entryNumber", "arrival", "vehicle", "customer", "insurance", "deliveredBy", "location", "purpose", "status"].map((key) =>
-                <th key={key} scope="col" className="p-3 text-start">{t(key === "arrival" && activeTab === "awaiting_arrival" ? "vehicleEntryLabels:formDate" : `vehicleEntry.${key}`)}</th>)}
-              <th scope="col" className="p-3 text-start">{t("vehicleVisit.stage")}</th>
-              <th scope="col" className="p-3 text-start">{t("vehicleVisit.technician")}</th>
-              <th scope="col" className="p-3 text-start">{t("vehicleVisit.manageLocationAndStage")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {displayRows.map((row) => {
-              const vehicle = row.vehicle || row.vehicle_snapshot || {};
-              const customer = row.customer || row.customer_snapshot || {};
-              const presence = getVehicleEntryPresence(row);
-              return (
-                <tr key={row.id} className="border-t border-border hover:bg-muted/30">
-                  <td className="p-3 print:hidden"><VehicleLabelCheckbox row={row} selection={labels} /></td>
-                  <td className="p-3 font-mono font-semibold text-primary"><Link to={row._claimOnly ? `/insurance/${row.claim.id}` : `/vehicle-entry/${row.id}`}>{row.entry_number || row.claim?.claim_number || t("vehicleVisit.claimOnlyCard")}</Link>{row._claimOnly && <div className="text-xs font-normal text-warning">{t("vehicleVisit.claimOnlyCard")}</div>}</td>
-                  <td className="p-3 whitespace-nowrap" dir="auto">{row.arrival_date || "—"} {vehicleEntryArrivalTime(row)}{row._arrivalSource === "claim_registration" && <div className="text-xs text-warning" dir="auto">{t("vehicleVisit.arrivalFromClaimRegistration")}</div>}</td>
-                  <td className="p-3">
-                    <div className="flex items-center gap-2">
-                      <VehicleRearThumbnail url={rearPhotoByEntry[row.id]} alt={t("vehicleEntry.rearPhoto", { vehicle: [vehicle.brand || vehicle.make, vehicle.model].filter(Boolean).join(" ") || row.entry_number })} />
-                      <div className="min-w-0">
-                        <div className="font-semibold" dir="auto">{[vehicle.plate_letters, vehicle.plate_number].filter(Boolean).join(" ") || "—"}</div>
-                        <div className="text-xs text-muted-foreground" dir="auto">{[vehicle.brand || vehicle.make, vehicle.model, vehicle.year].filter(Boolean).join(" ")}</div>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="p-3" dir="auto">{customer.name || "—"}<div className="text-xs text-muted-foreground" dir="ltr">{customer.phone || ""}</div></td>
-                  <td className="p-3" dir="auto">{row.insurance_snapshot?.company_name || row.insurance_company?.name || "—"}</td>
-                  <td className="p-3" dir="auto">{row.delivered_by?.full_name || "—"}</td>
-                  <td className="p-3">{presence === "needs_review" ? t("vehicleEntry.reviewLocation") : t(presence === "in_workshop" ? "vehicleEntry.workshopTab" : "vehicleEntry.customerTab")}</td>
-                  <td className="p-3">{purposeLabel(row)}</td>
-                  <td className="p-3"><span className="rounded-full bg-primary/10 px-2 py-1 text-xs text-primary">{row._claimOnly ? t(`vehicleVisit.claimStatus.${row.status}`, { defaultValue: row.status }) : statusLabel(row.status)}</span></td>
-                  <td className="p-3">{stageLabel(row._visitStage)}{row._reviewReason && !row._claimOnly && <div className="max-w-44 text-xs text-warning" role="status">{t(`vehicleVisit.${row._reviewReason}`, { defaultValue: row._reviewReason })}</div>}</td>
-                  <td className="p-3">{row.work_order?.technician_name || row.converted_work_order?.technician_name || "—"}</td>
-                  <td className="min-w-52 p-3"><VehicleCenterRowActions row={row} tab={activeTab} onOpen={openRowAction} /></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    );
+    return <VehicleCenterTable rows={displayRows} tab={activeTab} thumbnails={rearPhotoByEntry} selection={labels}
+      stageLabel={stageLabel} purposeLabel={purposeLabel} statusLabel={statusLabel} onOpen={openRowAction} />;
   }
 
   return (
-    <div className="vehicle-center-page min-w-0 space-y-3 md:space-y-5" dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"}>
+    <div className="vehicle-center-page min-w-0 space-y-3 md:space-y-5" data-workshop-view={isWorkshop || undefined} dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"}>
       <WorkflowRequirementsBanner {...workflowRequirements} />
       {quickActionRow&&<Suspense fallback={<p role="status">{t('vehicleEntry.loading')}</p>}><VehicleVisitQuickActionDialog row={quickActionRow} initialAction={quickActionRow._centerAction} open onOpenChange={(open) => { if (!open) setQuickActionRow(null); }} /></Suspense>}
       <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
@@ -257,16 +248,14 @@ export default function VehicleEntryList() {
           <h1 className="text-xl font-bold text-foreground sm:text-2xl">{t("vehicleVisit.title")}</h1>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">{t("vehicleEntry.subtitle")}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={() => window.print()} className="hidden gap-2 sm:inline-flex"><Printer size={16} /> {t("vehicleEntry.printLoaded")}</Button>
-          <Button variant="outline" onClick={() => void exportExcel()} disabled={exporting} className="hidden gap-2 sm:inline-flex">{exporting ? <Loader2 size={16} className="animate-spin" /> : <FileSpreadsheet size={16} />} {t(exporting ? "vehicleEntry.exporting" : "vehicleEntry.export")}</Button>
-          <Button onClick={() => { setEntryChannel(null); setEntryPurpose(null); setChoosePurposeOpen(true); }} className="h-10 flex-1 gap-2 sm:flex-none"><Plus size={16} aria-hidden="true" /> {t("vehicleEntry.new")}</Button>
-          <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" className="h-10 w-10 shrink-0 sm:hidden" aria-label={t("vehicleCenterMobile.moreActions")}>
-            {exporting ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <MoreHorizontal size={18} aria-hidden="true" />}
+        <div className="flex flex-wrap items-center gap-2" data-workshop-print-control>
+          <Button onClick={() => { setEntryChannel(null); setEntryPurpose(null); setChoosePurposeOpen(true); }} className="min-h-11 flex-1 gap-2 sm:flex-none"><Plus size={16} aria-hidden="true" /> {t("vehicleEntry.new")}</Button>
+          <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 shrink-0 gap-2" aria-label={t("vehicleCenterRefresh.outputActions")}>
+            {exporting ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Printer size={16} aria-hidden="true" />}<span className="text-xs sm:text-sm">{t("vehicleCenterRefresh.outputActions")}</span>
           </Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="print:hidden">
-            <DropdownMenuItem onSelect={() => window.print()}><Printer size={16} className="me-2" />{t("vehicleEntry.printLoaded")}</DropdownMenuItem>
-            <DropdownMenuItem disabled={exporting} onSelect={() => void exportExcel()}><FileSpreadsheet size={16} className="me-2" />{t("vehicleEntry.export")}</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setLabelToolsOpen(open => !open)}><Printer size={16} className="me-2" />{t("vehicleEntryLabels:title")}</DropdownMenuItem>
+            <DropdownMenuItem className="min-h-11" onSelect={() => window.print()}><Printer size={16} className="me-2" />{t("vehicleEntry.printLoaded")}</DropdownMenuItem>
+            <DropdownMenuItem className="min-h-11" disabled={exporting} onSelect={() => void exportExcel()}><FileSpreadsheet size={16} className="me-2" />{t("vehicleEntry.export")}</DropdownMenuItem>
+            <DropdownMenuItem className="min-h-11" onSelect={() => setLabelToolsOpen(open => !open)}><Printer size={16} className="me-2" />{t("vehicleEntryLabels:title")}</DropdownMenuItem>
           </DropdownMenuContent></DropdownMenu>
         </div>
       </div>
@@ -282,85 +271,92 @@ export default function VehicleEntryList() {
         </DialogContent>
       </Dialog>
 
-      <VehicleCenterNavigation active={activeTab} counts={data?.tabs} label={tabLabel} onChange={chooseTab} />
-
-      {activeTab === "in_workshop" && <section className="space-y-2">
-        <div className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">{t("vehicleCenterMobile.workStages")}</h2>
-          {stageFilter !== "all" && <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setStageFilter("all")}>{t("vehicleVisitWorkspace.allStages")}</Button>}
-        </div>
-      <div role="group" aria-label={t("vehicleCenterMobile.stages")} className="vehicle-center-stages grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-2">
-        {CENTER_WORK_STAGES.map((stage) => <button key={stage} type="button" aria-pressed={stageFilter === stage}
-          onClick={() => setStageFilter(stage)}
-          className={`flex min-h-11 min-w-0 items-center justify-between gap-2 rounded-md border px-3 py-2 text-start transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${stageFilter === stage ? "border-primary/60 bg-primary/5" : "border-border bg-card"}`}>
-          <span className="break-words text-xs text-foreground sm:text-sm">{stageLabel(stage)}</span>
-          <strong className={`text-base tabular-nums ${stageFilter === stage ? "text-primary" : "text-foreground"}`}>{stageCounts?.[stage] ?? "—"}</strong>
-        </button>)}
+      <div className="print:hidden">
+        <VehicleCenterNavigation active={activeTab} counts={data?.tabs} label={tabLabel} onChange={chooseTab} />
       </div>
-      </section>}
-      {["with_customer", "awaiting_arrival"].includes(activeTab) && <p className="text-xs leading-relaxed text-muted-foreground">{t(activeTab === "with_customer" ? "vehicleCenterMobile.customerGuide" : "vehicleCenterMobile.pendingGuide")}</p>}
 
-      {hasFilters && <div className="flex justify-end"><Button className="h-8 text-xs" variant="ghost" size="sm" onClick={clearFilters}>{t("vehicleCenterMobile.clearFilters")}</Button></div>}
+      {isWorkshop && <WorkshopStageSummary counts={stageCounts} stageFilter={stageFilter} stageLabel={stageLabel} onStageChange={setStageFilter} />}
+      {showActivity && <WorkshopMonthlyActivity
+        year={year} years={activityYears.data ?? [currentWorkshopYear]} metric={metric} month={month}
+        counts={activity.data} isLoading={activity.isLoading} isError={activity.isError} yearsUnavailable={activityYears.isError}
+        onYearChange={(value) => { setYear(value); setMonth(null); }} onMetricChange={setMetric} onMonthChange={setMonth}
+        onRetry={() => { void activity.refetch(); }} onRetryYears={() => { void activityYears.refetch(); }}
+      />}
 
-      <Card className="min-w-0 p-3 md:p-4">
-        <Collapsible open={!isMobile || filtersOpen} onOpenChange={setFiltersOpen} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 md:grid-cols-5">
-          <div className="relative min-w-0 md:col-span-2">
-            <Search className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <Input aria-label={t("vehicleVisit.search")} value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t(isMobile ? "vehicleCenterMobile.search" : "vehicleVisit.search")} className="min-w-0 pe-9 text-sm" />
+      <Card className="min-w-0 p-3 sm:p-4 print:hidden">
+        <Collapsible open={filtersOpen} onOpenChange={setFiltersOpen} className="space-y-3">
+          <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-center">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input aria-label={t("vehicleVisit.search")} value={search} onChange={e => setSearch(e.target.value)} placeholder={t(isMobile ? "vehicleCenterMobile.search" : "vehicleVisit.search")} className="min-h-11 min-w-0 pe-9 text-sm" />
+            </div>
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 sm:justify-start">
+              <CollapsibleTrigger asChild><Button variant="outline" className="min-h-11 gap-2 text-xs sm:text-sm"><Filter size={16} aria-hidden="true" />{t("vehicleCenterRefresh.advancedFilters")}
+                {advancedFilterCount > 0 && <span className="rounded bg-primary/15 px-1.5 py-0.5 tabular-nums text-primary" aria-label={t("vehicleCenterRefresh.activeFilters", { count: advancedFilterCount })}>{advancedFilterCount}</span>}
+              </Button></CollapsibleTrigger>
+              <div role="group" aria-label={t("vehicleVisitWorkspace.visibleStage")} className="flex gap-1 rounded-lg bg-muted/40 p-1">
+                <Button className="min-h-11 gap-1.5 px-3 text-xs" aria-pressed={view === "list"} variant={view === "list" ? "default" : "ghost"} onClick={() => setView("list")}><List className="h-4 w-4" aria-hidden="true" />{t("vehicleVisit.list")}</Button>
+                <Button className="min-h-11 gap-1.5 px-3 text-xs" aria-pressed={view === "kanban"} variant={view === "kanban" ? "default" : "ghost"} onClick={() => setView("kanban")}><LayoutGrid className="h-4 w-4" aria-hidden="true" />{t("vehicleVisit.kanban")}</Button>
+              </div>
+              {hasFilters && <Button className="min-h-11 text-xs" variant="ghost" onClick={clearFilters}>{t("vehicleCenterMobile.clearFilters")}</Button>}
+            </div>
           </div>
-          <CollapsibleTrigger asChild><Button variant="outline" className="h-10 gap-1.5 px-2.5 text-xs md:hidden"><Filter size={16} aria-hidden="true" />{t("vehicleCenterMobile.filters")}
-            {advancedFilterCount > 0 && <span className="rounded bg-primary/10 px-1.5 py-0.5 text-primary">{advancedFilterCount}</span>}
-          </Button></CollapsibleTrigger>
-          <CollapsibleContent className="col-span-2 space-y-3 md:contents md:space-y-0">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 md:col-span-3">
-          <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger aria-label={t("vehicleEntry.statusFilter")}><SelectValue placeholder={t("vehicleEntry.statusFilter")} /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("vehicleEntry.allStatuses")}</SelectItem>
-              {VEHICLE_ENTRY_STATUSES.map((s) => <SelectItem key={s} value={s}>{statusLabel(s)}</SelectItem>)}
-              {(["pending", "approved", "paid", "cancelled", "rejected"] as const).map((s) =>
-                <SelectItem key={`claim-${s}`} value={s}>{t(`vehicleVisit.claimStatus.${s}`)}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          <Input type="date" aria-label={t("unifiedInvoices.from")} value={from} onChange={(e) => setFrom(e.target.value)} />
-          <Input type="date" aria-label={t("unifiedInvoices.to")} value={to} onChange={(e) => setTo(e.target.value)} />
-        </div>
-        <div className="grid gap-3 md:col-span-5 md:grid-cols-2 xl:grid-cols-4">
-          <Select value={technician} onValueChange={setTechnician}><SelectTrigger aria-label={t("vehicleVisit.technician")}><SelectValue placeholder={t("vehicleVisit.technician")} /></SelectTrigger><SelectContent>
-            <SelectItem value="all">{t("vehicleVisit.allTechnicians")}</SelectItem>{technicians.map((name: string) => <SelectItem key={name} value={name}>{name}</SelectItem>)}
-          </SelectContent></Select>
-          <Select value={location} onValueChange={setLocation}><SelectTrigger aria-label={t("vehicleVisit.location")}><SelectValue placeholder={t("vehicleVisit.location")} /></SelectTrigger><SelectContent>
-            <SelectItem value="all">{t("vehicleVisit.allLocations")}</SelectItem><SelectItem value="in_workshop">{t("vehicleEntry.workshopTab")}</SelectItem><SelectItem value="with_customer">{t("vehicleEntry.customerTab")}</SelectItem><SelectItem value="needs_review">{t("vehicleEntry.reviewLocation")}</SelectItem>
-          </SelectContent></Select>
-          <Input type="number" min="0" value={minDays} onChange={(event) => setMinDays(event.target.value)} placeholder={t("vehicleVisit.minDays")} aria-label={t("vehicleVisit.minDays")} />
-          <div className="flex flex-wrap gap-2"><Button aria-pressed={view === "list"} variant={view === "list" ? "default" : "outline"} onClick={() => setView("list")}><List className="me-1 h-4 w-4" />{t("vehicleVisit.list")}</Button>
-            <Button aria-pressed={view === "kanban"} variant={view === "kanban" ? "default" : "outline"} onClick={() => setView("kanban")}><LayoutGrid className="me-1 h-4 w-4" />{t("vehicleVisit.kanban")}</Button></div>
-        </div>
+          {(stageChip || monthChip) && <div className="flex flex-wrap gap-2">
+            {stageChip && <div className="flex max-w-full items-center rounded-full border border-primary/40 bg-primary/5 ps-3 text-xs">
+              <span>{stageChip}</span>
+              <Button type="button" variant="ghost" size="icon" className="h-11 w-11 shrink-0 rounded-full"
+                aria-label={t("vehicleVisitWorkspace.allStages")} title={t("vehicleVisitWorkspace.allStages")} onClick={() => setStageFilter("all")}>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>}
+            {monthChip && <Button type="button" variant="outline" className="min-h-11 max-w-full gap-2 whitespace-normal rounded-full border-primary/40 bg-primary/5 text-xs"
+              aria-label={t("vehicleWorkshop.removeFilter", { filter: monthChip })} onClick={() => setMonth(null)}>
+              {monthChip}<X className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </Button>}
+          </div>}
+          <CollapsibleContent className="border-t border-border pt-3">
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <Select value={status} onValueChange={setStatus}><SelectTrigger className="min-h-11" aria-label={t("vehicleEntry.statusFilter")}><SelectValue placeholder={t("vehicleEntry.statusFilter")} /></SelectTrigger><SelectContent>
+                <SelectItem value="all">{t("vehicleEntry.allStatuses")}</SelectItem>{VEHICLE_ENTRY_STATUSES.map(value => <SelectItem key={value} value={value}>{statusLabel(value)}</SelectItem>)}
+                {(["pending", "approved", "paid", "cancelled", "rejected"] as const).map(value => <SelectItem key={"claim-" + value} value={value}>{t("vehicleVisit.claimStatus." + value)}</SelectItem>)}
+              </SelectContent></Select>
+              <Input className="min-h-11" type="date" aria-label={t("unifiedInvoices.from")} value={from} onChange={e => setFrom(e.target.value)} />
+              <Input className="min-h-11" type="date" aria-label={t("unifiedInvoices.to")} value={to} onChange={e => setTo(e.target.value)} />
+              <Select value={technician} onValueChange={setTechnician}><SelectTrigger className="min-h-11" aria-label={t("vehicleVisit.technician")}><SelectValue placeholder={t("vehicleVisit.technician")} /></SelectTrigger><SelectContent>
+                <SelectItem value="all">{t("vehicleVisit.allTechnicians")}</SelectItem>{technicians.map((name: string) => <SelectItem key={name} value={name}>{name}</SelectItem>)}
+              </SelectContent></Select>
+              <Select value={location} onValueChange={setLocation}><SelectTrigger className="min-h-11" aria-label={t("vehicleVisit.location")}><SelectValue placeholder={t("vehicleVisit.location")} /></SelectTrigger><SelectContent>
+                <SelectItem value="all">{t("vehicleVisit.allLocations")}</SelectItem><SelectItem value="in_workshop">{t("vehicleEntry.workshopTab")}</SelectItem><SelectItem value="with_customer">{t("vehicleEntry.customerTab")}</SelectItem><SelectItem value="needs_review">{t("vehicleEntry.reviewLocation")}</SelectItem>
+              </SelectContent></Select>
+              <Input className="min-h-11" type="number" min="0" value={minDays} onChange={e => setMinDays(e.target.value)} placeholder={t("vehicleVisit.minDays")} aria-label={t("vehicleVisit.minDays")} />
+            </div>
           </CollapsibleContent>
         </Collapsible>
       </Card>
 
-      <details className="text-xs leading-relaxed text-muted-foreground"><summary className="cursor-pointer py-1">{t("vehicleCenterMobile.help")}</summary>
+      <details data-workshop-print-control className="text-xs leading-relaxed text-muted-foreground"><summary className="min-h-11 cursor-pointer py-3">{t("vehicleCenterMobile.help")}</summary>
         <p className="mt-2">{t(activeTab === "awaiting_arrival" ? "vehicleEntryLabels:awaitingHint" : "vehicleEntryLabels:customerHint")}</p>
         <p className="mt-1">{t("vehicleCenterUpgrade:pageHint")}</p>
         <p className="mt-1">{t("vehicleCenterUpgrade:reviewHint")}</p>
       </details>
 
-      <Collapsible open={!isMobile || labelToolsOpen || labels.count > 0}>
-        <CollapsibleContent><VehicleEntryLabelActions selection={labels} total={data?.total || 0} ready={Boolean(data && !error && !isLoading)} /></CollapsibleContent>
+      <Collapsible data-workshop-print-control open={labelToolsOpen || labels.count > 0}>
+        <CollapsibleContent className="[&_button]:min-h-11"><VehicleEntryLabelActions selection={labels} total={data?.total || 0} ready={Boolean(data && !error && !isLoading)} /></CollapsibleContent>
       </Collapsible>
-      {(isMobile || view === "kanban") && rows.length > 0 && <label className="flex items-center gap-2 text-sm print:hidden"><Checkbox checked={labels.pageChecked} disabled={labels.printing} onCheckedChange={(value) => labels.togglePage(value === true)} />{t("vehicleEntryLabels:page")}</label>}
+      {(isMobile || view === "kanban") && rows.length > 0 && <label className="flex min-h-11 items-center gap-2 text-sm print:hidden"><Checkbox checked={labels.pageChecked} disabled={labels.printing} onCheckedChange={(value) => labels.togglePage(value === true)} />{t("vehicleEntryLabels:page")}</label>}
 
       <Card className="min-w-0 overflow-hidden" role="tabpanel" id="vehicle-entry-panel" aria-labelledby={CENTER_LOCATION_TABS.includes(activeTab) ? `vehicle-entry-tab-${activeTab}` : "vehicle-entry-secondary-label"} tabIndex={0}>
         {isLoading ? <div className="min-h-96 space-y-3 p-4 text-muted-foreground" aria-busy="true"><p role="status" className="text-center text-sm"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{t("vehicleEntry.loading")}</p><div aria-hidden="true" className="space-y-3">{Array.from({length:6},(_,index)=><div key={index} className="h-12 animate-pulse rounded-lg bg-muted motion-reduce:animate-none"/>)}</div></div>
           : error ? <div role="alert" className="p-8 text-center text-destructive">{t("vehicleCenterUpgrade:unavailable")}<p className="mt-2 text-xs">{(error as Error).message}</p></div>
           : renderRows(rows)}
-        {!error && !isLoading && data && <TablePaginationControls page={page} pageSize={pageSize} totalItems={data.total}
-          onPageChange={setPage} onPageSizeChange={setPageSize} />}
+        {!error && !isLoading && data && <div data-workshop-print-control>
+          <TablePaginationControls page={page} pageSize={pageSize} totalItems={data.total} onPageChange={setPage} onPageSizeChange={setPageSize} />
+        </div>}
       </Card>
 
       {!error && !isLoading && data && <p className="text-sm text-muted-foreground">{t("vehicleVisit.centerCounts", { entries: data.entryCount, claims: data.claimOnlyCount })}</p>}
 
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <div data-workshop-print-control className="flex items-center gap-2 text-xs text-muted-foreground">
         <CarFront size={14} />
         <span>{t("vehicleEntry.noAutomaticOrder")}</span>
       </div>

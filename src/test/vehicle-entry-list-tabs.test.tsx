@@ -27,6 +27,21 @@ async function chooseRecord(name: RegExp) {
   await openRecords(); fireEvent.click(screen.getByRole("menuitemradio", { name }));
 }
 
+async function visitDetails(number: string) {
+  fireEvent.keyDown(screen.getByRole("button", { name: `${i18n.t("vehicleCenterMobile.moreActions")} · ${number}` }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: i18n.t("vehicleCenterMobile.visitDetails") }));
+  return screen.findByRole("dialog");
+}
+async function closeDetails() {
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
+async function showCardTools() {
+  fireEvent.keyDown(screen.getByRole("button", { name: i18n.t("vehicleCenterRefresh.outputActions") }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: i18n.t("vehicleEntryLabels:title") }));
+}
+
 function renderList() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -126,15 +141,15 @@ describe("vehicle entry list visit workflow", () => {
     expect(within(returnedStages).getAllByRole("button").every(button => button.getAttribute("aria-pressed") === "false")).toBe(true);
   });
 
-  it("uses one primary action and keeps the prior card fields in the visit details menu", async () => {
-    window.innerWidth = 390;
+  it.each([390, 834, 1280])("uses one primary action and keeps the source record fields reachable at width %i", async width => {
+    window.innerWidth = width;
     setVisits([{ entry: { id: "entry-compact", entry_number: "ENT-COMPACT", vehicle_location: "داخل الورشة", status: "Issued", arrival_date: "2026-10-20", insurance_claim_id: "claim-compact", claim: { status: "approved" },
       vehicle_snapshot: { make: "Toyota", model: "Corolla", plate_number: "8335", plate_letters: "RR" },
       insurance_snapshot: { company_name: "Example Insurer" }, customer_snapshot: { name: "Example Customer", phone: "99999999" },
       delivered_by: { full_name: "Example Receiver" }, work_order: { order_number: "WO-I-26-0113", status: "received", technician_name: "Example Technician" },
     }, stage: "approved", operationalStage: "approved" }]);
     renderList(); await screen.findByText("ENT-COMPACT");
-    const card = screen.getByRole("article");
+    const card = width < 768 ? screen.getByRole("article") : screen.getByText("ENT-COMPACT").closest("tr")!;
     expect(within(card).getAllByRole("button")).toHaveLength(2);
     expect(within(card).getByRole("button", { name: "بدء العمل · ENT-COMPACT" })).toBeTruthy();
     fireEvent.keyDown(within(card).getByRole("button", { name: "إجراءات إضافية · ENT-COMPACT" }), { key: "Enter" });
@@ -143,11 +158,11 @@ describe("vehicle entry list visit workflow", () => {
     for (const value of ["Example Insurer", "Example Receiver", "Example Technician", "99999999", "2026-10-20"]) expect(within(details).getByText(value, { exact: false })).toBeTruthy();
     expect(mocks.list).toHaveBeenCalledTimes(1);
   });
-  it("collapses mobile filters without clearing values or fetching another page just for disclosure", async () => {
-    window.innerWidth = 390;
+  it.each([390, 834, 1280])("collapses additional filters at width %i without clearing values or fetching another page just for disclosure", async width => {
+    window.innerWidth = width;
     renderList();
     await screen.findByText("ENT-2026-0001");
-    const filters = screen.getByRole("button", { name: /^الفلاتر/ });
+    const filters = screen.getByRole("button", { name: /^فلاتر إضافية/ });
     expect(filters).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByLabelText(i18n.t("unifiedInvoices.from"))).toBeNull();
     fireEvent.click(filters);
@@ -171,7 +186,7 @@ describe("vehicle entry list visit workflow", () => {
     window.innerWidth = 390;
     const print = vi.spyOn(window, "print").mockImplementation(() => {});
     renderList(); await screen.findByText("ENT-2026-0001");
-    fireEvent.keyDown(screen.getByRole("button", { name: "إجراءات إضافية" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("button", { name: i18n.t("vehicleCenterRefresh.outputActions") }), { key: "Enter" });
     expect(await screen.findByRole("menuitem", { name: i18n.t("vehicleEntry.export") })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "كرت المركبة الداخلي" })).toBeTruthy();
     expect(screen.getByRole("menu")).toHaveClass("print:hidden");
@@ -201,14 +216,16 @@ describe("vehicle entry list visit workflow", () => {
   it("separates custody tabs, translates statuses, and exposes contradictory records", async () => {
     renderList();
     expect(await screen.findByText("ENT-2026-0001")).toBeTruthy();
-    expect(screen.getByText("مسودة")).toBeTruthy();
+    expect(within(await visitDetails("ENT-2026-0001")).getByText("مسودة")).toBeTruthy();
+    await closeDetails();
     expect(screen.queryByText("ENT-2026-0002")).toBeNull();
     expect(screen.getByRole("button", { name: /تحتاج مراجعة.*1/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: /مع العميل/ }));
     expect(await screen.findByText("ENT-2026-0002")).toBeTruthy();
     expect(screen.queryByText("ENT-2026-0001")).toBeNull();
-    expect(screen.getByText("صادرة")).toBeTruthy();
+    expect(within(await visitDetails("ENT-2026-0002")).getByText("صادرة")).toBeTruthy();
+    await closeDetails();
 
     fireEvent.click(screen.getByRole("button", { name: /تحتاج مراجعة.*1/ }));
     expect(await screen.findByText("ENT-2026-0003")).toBeTruthy();
@@ -245,8 +262,8 @@ describe("vehicle entry list visit workflow", () => {
     expect(await screen.findByText("ENT-2026-0001")).toBeTruthy();
     expect(screen.getByRole("tab", { name: /In workshop/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /With customer/ })).toBeTruthy();
-    expect(screen.getByText("Draft")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Record vehicle arrival" })).toBeTruthy();
+    expect(within(await visitDetails("ENT-2026-0001")).getByText("Draft")).toBeTruthy();
   });
 
   it("requests one bounded page and only loads later records after paging", async () => {
@@ -328,6 +345,7 @@ describe("vehicle entry list visit workflow", () => {
     await i18n.changeLanguage(language);
     renderList();
     expect(await screen.findByText("ENT-2026-0001")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("vehicleCenterRefresh.advancedFilters") }));
     for (const key of ["vehicleEntry.statusFilter", "vehicleVisit.technician", "vehicleVisit.location"]) {
       expect(screen.getByRole("combobox", { name: i18n.t(key) })).toBeTruthy();
     }
@@ -370,6 +388,7 @@ describe("vehicle entry list visit workflow", () => {
     renderList();
     await screen.findByText("ENT-2026-0001");
     expect(mocks.list).toHaveBeenCalledTimes(1);
+    await showCardTools();
     const print = screen.getByRole("button", { name: "طباعة الكروت المحددة" });
     expect(print).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: "تحديد المركبة ENT-2026-0001" }));

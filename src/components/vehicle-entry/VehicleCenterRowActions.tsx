@@ -27,13 +27,13 @@ export function VehicleCenterRowActions({ row, tab, details, onOpen }: {
   const number = row.entry_number || row.claim?.claim_number || t("vehicleVisit.claimOnlyCard");
   const recordUrl = row._claimOnly ? `/insurance/${row.claim.id}` : `/vehicle-entry/${row.id}`;
   return <div className="flex min-w-0 items-center gap-2 print:hidden">
-    <Button size="sm" variant={action.request ? "default" : "outline"} className={`h-auto min-h-10 min-w-0 flex-1 gap-2 whitespace-normal ${action.request?.intent === "arrival" ? "bg-success text-success-foreground hover:bg-success/90" : ""}`}
+    <Button size="sm" variant={action.request ? "default" : "outline"} className={`h-auto min-h-11 min-w-0 flex-1 gap-2 whitespace-normal [overflow-wrap:anywhere] ${action.request?.intent === "arrival" ? "bg-success text-success-foreground hover:bg-success/90" : ""}`}
       aria-label={`${label} · ${number}`} onClick={() => onOpen(row, action.request)}>
       {action.request?.intent === "arrival" && <LogIn className="h-4 w-4 shrink-0" aria-hidden="true" />}{label}
     </Button>
     {row._visitStage === "delivered" && !row._claimOnly && <VehicleReviewReturnAction entryId={row.id} />}
-    <DropdownMenu dir={i18n.dir()}><DropdownMenuTrigger asChild><Button variant="outline" size="icon" className="h-10 w-10 shrink-0" aria-label={`${t("vehicleCenterMobile.moreActions")} · ${number}`}><MoreHorizontal className="h-4 w-4" aria-hidden="true" /></Button></DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="print:hidden">
+    <DropdownMenu dir={i18n.dir()}><DropdownMenuTrigger asChild><Button variant="outline" size="icon" className="h-11 w-11 shrink-0" aria-label={`${t("vehicleCenterMobile.moreActions")} · ${number}`}><MoreHorizontal className="h-4 w-4" aria-hidden="true" /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="print:hidden [&_[role=menuitem]]:min-h-11">
         <DropdownMenuItem onSelect={() => onOpen(row)} aria-label={`${t("vehicleVisit.manageLocationAndStage")} · ${number}`}><MapPin className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleVisit.manageLocationAndStage")}</DropdownMenuItem>
         {details && <DropdownMenuItem onSelect={() => setDetailsOpen(true)}><FileText className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleCenterMobile.visitDetails")}</DropdownMenuItem>}
         <DropdownMenuItem asChild><Link to={recordUrl}>{t("vehicleCenterMobile.openRecord")}</Link></DropdownMenuItem>
