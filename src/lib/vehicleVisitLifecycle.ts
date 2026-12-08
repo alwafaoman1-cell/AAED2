@@ -61,12 +61,12 @@ export interface VehicleVisitItem {
 export const VEHICLE_CENTER_TABS = ["in_workshop", "awaiting_arrival", "with_customer", "delivered", "cancelled", "needs_review"] as const;
 export const VEHICLE_CENTER_RECENT_PAGE_SIZE = 10;
 export type VehicleCenterTab = typeof VEHICLE_CENTER_TABS[number];
-export type VehicleCenterReadScope = VehicleCenterTab | "active" | "all" | "overdue";
+export type VehicleCenterReadScope = VehicleCenterTab | "active" | "all" | "overdue" | "approval_idle";
 
 function centerTabsInScope(scope: VehicleCenterReadScope): readonly VehicleCenterTab[] {
   if (scope === "all") return VEHICLE_CENTER_TABS;
   if (scope === "active") return VEHICLE_CENTER_TABS.filter((tab) => tab !== "delivered" && tab !== "cancelled");
-  if (scope === "overdue") return ["in_workshop", "with_customer"];
+  if (scope === "overdue" || scope === "approval_idle") return ["in_workshop", "with_customer"];
   if (!VEHICLE_CENTER_TABS.includes(scope)) throw new Error("VEHICLE_CENTER_INVALID_TAB");
   return [scope];
 }
@@ -133,7 +133,9 @@ export async function listVehicleVisitCenterPage(request: VehicleCenterPageReque
   } as any);
   if (error) throw error;
   const result = data as any;
-  const needsRecordedEntry = request.tab === "active" || request.tab === "overdue";
+  const isApprovalIdle = request.tab === "approval_idle";
+  const needsActiveCustody = request.tab === "overdue" || isApprovalIdle;
+  const needsRecordedEntry = request.tab === "active" || needsActiveCustody;
   if (!result || !Array.isArray(result.items) || !Number.isSafeInteger(result.total) || result.total < 0
     || result.page !== page || result.pageSize !== pageSize || result.items.length > pageSize
     || !result.tabs || !result.stages || !Array.isArray(result.technicians)
@@ -155,7 +157,8 @@ export async function listVehicleVisitCenterPage(request: VehicleCenterPageReque
       visit.reviewReason ||= "duplicate_open_visit";
     }
     if ((needsRecordedEntry && entry._claimOnly)
-      || (request.tab === "overdue" && (entry.status === "Draft" || visit.hasFinalHandover))
+      || (needsActiveCustody && (entry.status === "Draft" || visit.hasFinalHandover))
+      || (isApprovalIdle && (visit.operationalStage !== "approved" || visit.reviewReason || entry.status === "Cancelled"))
       || visit.stage !== raw.stage || visit.operationalStage !== raw.operationalStage || visit.reviewReason !== raw.reviewReason
       || !tabsInScope.includes(getVehicleCenterTab(visit))) throw new Error("VEHICLE_CENTER_PROJECTION_MISMATCH");
     return visit;
@@ -166,6 +169,7 @@ export async function listVehicleVisitCenterPage(request: VehicleCenterPageReque
   const totalInScope = tabsInScope.reduce((total, tab) => total + result.tabs[tab], 0);
   if (totalInScope !== result.total || result.entryCount + result.claimOnlyCount !== result.total
     || (needsRecordedEntry && result.claimOnlyCount !== 0)
+    || (isApprovalIdle && result.stages.approved !== result.total)
     || items.length > result.total || result.technicians.some((value: unknown) => typeof value !== "string")) {
     throw new Error("VEHICLE_CENTER_INVALID_RESPONSE");
   }
@@ -633,16 +637,25 @@ export async function getVehicleVisitDetail(entryId: string, options?: { include
   };
 }
 
-/** The same visit/custody resolver used by the center, scoped to a claim or work order. */
-export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: string): Promise<{
+export interface LinkedVehicleVisit {
   entryId: string | null;
   number: string | null;
   stage: VisitStage | null;
   presence: VehicleEntryPresence | null;
   reviewReason?: string | null;
-} | null> {
+  /** Paper card fields from an exact, tenant-scoped order/visit relation. */
+  workOrderCard?: {
+    arrivalDate: string;
+    bay: string;
+    presence: "in_workshop" | "with_customer" | null;
+  };
+}
+
+/** The same visit/custody resolver used by the center, scoped to a claim or work order. */
+export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: string): Promise<LinkedVehicleVisit | null> {
   const tenantId = await getCurrentTenantId();
   if (!tenantId) throw new Error("TENANT_NOT_FOUND");
+  const linkedOrderFields = "id,tenant_id,order_number,status,technician_name,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_id,vehicle_presence_status,vehicle_delivered_at,vehicle_entry_id,deleted_at,parent_work_order_id";
   const fields = source === "claim" ? ["insurance_claim_id", "converted_claim_id"] : ["work_order_id", "converted_work_order_id"];
   const linked = await supabase.from("vehicle_entries" as any).select("id")
     .eq("tenant_id", tenantId).is("deleted_at", null)
@@ -653,7 +666,7 @@ export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: 
   let inferredOrder: any = null;
   if (!entryId && source === "work_order") {
     const orderResult = await supabase.from("job_orders" as any)
-      .select("id,order_number,status,technician_name,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_id,vehicle_presence_status,vehicle_delivered_at,vehicle_entry_id")
+      .select(linkedOrderFields)
       .eq("tenant_id", tenantId).eq("id", id).is("deleted_at", null).maybeSingle();
     if (orderResult.error) throw orderResult.error;
     inferredOrder = orderResult.data;
@@ -704,7 +717,7 @@ export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: 
   }
   const [entryResult, workflowResult, handoverResult, releaseResult] = await Promise.all([
     supabase.from("vehicle_entries" as any).select(
-      "id,tenant_id,entry_number,arrival_date,arrival_time,vehicle_id,vehicle_location,vehicle_condition,status,insurance_company_id,insurance_snapshot,insurance_claim_id,converted_claim_id,work_order_id,converted_work_order_id,claim:insurance_claims!vehicle_entries_insurance_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),converted_claim:insurance_claims!vehicle_entries_converted_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),work_order:job_orders!vehicle_entries_work_order_id_fkey(id,vehicle_id,status,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at),converted_work_order:job_orders!vehicle_entries_converted_work_order_id_fkey(id,vehicle_id,status,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at)"
+      `id,tenant_id,entry_number,arrival_date,arrival_time,vehicle_id,vehicle_location,vehicle_location_bay,vehicle_condition,status,insurance_company_id,insurance_snapshot,insurance_claim_id,converted_claim_id,work_order_id,converted_work_order_id,claim:insurance_claims!vehicle_entries_insurance_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),converted_claim:insurance_claims!vehicle_entries_converted_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),work_order:job_orders!vehicle_entries_work_order_id_fkey(${linkedOrderFields}),converted_work_order:job_orders!vehicle_entries_converted_work_order_id_fkey(${linkedOrderFields})`
     ).eq("tenant_id", tenantId).eq("id", entryId).is("deleted_at", null).maybeSingle(),
     supabase.from("vehicle_visit_workflows" as any).select("*")
       .eq("tenant_id", tenantId).eq("entry_id", entryId).maybeSingle(),
@@ -746,7 +759,23 @@ export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: 
   const visit = resolveVehicleVisit(entry, workflowResult.data as unknown as VehicleVisitWorkflow | null,
     finalized, Boolean(releaseResult.data?.length));
   const presence = getVehicleEntryPresence(entry);
-  return { entryId, number: entry.entry_number, stage: visit.operationalStage, presence, reviewReason: visit.reviewReason };
+  const linkedVisit: LinkedVehicleVisit = {
+    entryId, number: entry.entry_number, stage: visit.operationalStage, presence, reviewReason: visit.reviewReason,
+  };
+  if (source === "work_order" && order?.id === id && hasConfirmedVehicleEntryWorkOrderLink(entry, order)) {
+    const confirmation = entry.vehicle_condition?.arrival_confirmation;
+    const confirmationTime = entry.vehicle_condition?.arrival_confirmation_at;
+    const arrivalDate = confirmation === "confirmed" && confirmationTime
+      ? workshopDateTime(confirmationTime).date
+      : confirmation !== "pending" && entry.status !== "Draft" ? entry.arrival_date || "" : "";
+    const recordedPresence = presence !== "needs_review" && !visit.reviewReason ? presence : null;
+    linkedVisit.workOrderCard = {
+      arrivalDate,
+      presence: recordedPresence,
+      bay: recordedPresence === "in_workshop" ? entry.vehicle_location_bay || "" : "",
+    };
+  }
+  return linkedVisit;
 }
 
 export async function listVehicleVisitStaff(): Promise<Array<{ user_id: string; full_name: string | null }>> {

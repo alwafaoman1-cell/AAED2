@@ -5,6 +5,7 @@ import { hasConfirmedVehicleEntryWorkOrderLink } from "@/lib/vehicleEntryWorkOrd
 import { mediaStorageKey, resolveVehicleMediaUrls } from "@/lib/vehicleMediaUrls";
 import { isUuid } from "@/lib/uuid";
 import { getVehicleEntry, softDeleteVehicleEntryMedia } from "@/lib/vehicleEntryService";
+import { resolveDocumentEngineImages } from "@/lib/linkedOperationalDocuments";
 
 type Row = Record<string, any>;
 export interface VehicleVisitAttachment {
@@ -20,23 +21,6 @@ export interface VehicleVisitAttachmentsData {
   intake: VehicleVisitAttachment[];
   linked: VehicleVisitAttachment[];
   canRemoveIntakeMedia?: boolean;
-}
-
-/** Sign image references only for display; keep document file IDs as identity. */
-async function resolveDocumentEngineImages(items: VehicleVisitAttachment[], tenantId: string): Promise<VehicleVisitAttachment[]> {
-  const ids = [...new Set(items.filter(item => item.source === "document_engine" && item.kind === "image").map(item => item.id))];
-  if (!ids.length) return items;
-  const files: Row[] = [];
-  for (let offset = 0; offset < ids.length; offset += 100) {
-    const result = await supabase.from("document_files" as any).select("id,tenant_id,storage_bucket,storage_path")
-      .eq("tenant_id", tenantId).in("id", ids.slice(offset, offset + 100));
-    if (result.error) throw result.error;
-    const rows = (result.data || []) as Row[];
-    if (rows.some(row => row.tenant_id !== tenantId || !ids.includes(row.id))) throw new Error("OPERATIONAL_DOCUMENT_LINK_CONFLICT");
-    files.push(...rows);
-  }
-  const urls = new Map((await resolveVehicleMediaUrls(files)).map(row => [row.id, row.url]));
-  return items.map(item => item.source === "document_engine" && item.kind === "image" ? { ...item, url: urls.get(item.id) || undefined } : item);
 }
 
 /** A read-only display projection. Shared claim files are labelled separately

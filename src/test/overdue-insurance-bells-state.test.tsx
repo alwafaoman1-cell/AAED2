@@ -11,13 +11,29 @@ import en from "@/i18n/locales/en.json";
 import ar from "@/i18n/locales/ar.json";
 import type { OverdueCompany } from "@/hooks/useOverdueInsuranceAlerts";
 
-const runtime = vi.hoisted(() => ({ query: {
-  data: undefined as OverdueCompany[] | undefined,
-  isSuccess: false, isError: false, isFetching: true,
-  fetchStatus: "fetching" as "idle" | "fetching" | "paused",
-  refetch: vi.fn().mockResolvedValue(undefined),
-} }));
+const runtime = vi.hoisted(() => ({
+  query: {
+    data: undefined as OverdueCompany[] | undefined,
+    isSuccess: false, isError: false, isFetching: true,
+    fetchStatus: "fetching" as "idle" | "fetching" | "paused",
+    refetch: vi.fn().mockResolvedValue(undefined),
+  },
+  idle: {
+    data: undefined as { total: number } | undefined,
+    isSuccess: false, isError: false, isPending: false,
+    fetchStatus: "idle", refetch: vi.fn().mockResolvedValue(undefined),
+  },
+  profile: null as null | { role: string; user_id: string; tenant_id: string },
+  location: { pathname: "/", search: "" },
+  navigate: vi.fn(),
+  warning: vi.fn(),
+}));
 vi.mock("@/hooks/useOverdueInsuranceAlerts", () => ({ useOverdueInsuranceAlerts: () => runtime.query }));
+vi.mock("@/hooks/useApprovalIdleVehicles", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/hooks/useApprovalIdleVehicles")>(),
+  useApprovalIdleVehicles: () => runtime.idle,
+}));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ profile: runtime.profile }) }));
 vi.mock("@/components/ui/popover", () => ({
   Popover: ({ children }: PropsWithChildren) => <>{children}</>,
   PopoverTrigger: ({ children }: PropsWithChildren) => <>{children}</>,
@@ -32,12 +48,12 @@ vi.mock("@/components/ui/tabs", () => ({
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, variant: _variant, size: _size, ...props }: PropsWithChildren<ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }>) => <button {...props}>{children}</button>,
 }));
-vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("react-router-dom", () => ({ useNavigate: () => runtime.navigate, useLocation: () => runtime.location }));
 vi.mock("@/lib/notificationsStore", () => ({ notificationsStore: { list: () => [], subscribe: () => () => {} }, getEntityRoute: () => "/" }));
 vi.mock("@/lib/auditLogStore", () => ({ getActionLabel: () => "", getEntityLabel: () => "" }));
 vi.mock("@/lib/notificationSound", () => ({ notificationSound: { enabled: () => false, subscribe: () => () => {} } }));
 vi.mock("@/lib/adminNotificationsStore", () => ({ adminNotificationsStore: { init: () => Promise.resolve(), list: () => [], subscribe: () => () => {} } }));
-vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), warning: runtime.warning } }));
 
 const i18n = createInstance();
 const i18nReady = i18n.use(initReactI18next).init({
@@ -45,6 +61,64 @@ const i18nReady = i18n.use(initReactI18next).init({
   resources: { en: { translation: en }, ar: { translation: ar } },
 });
 const warning: OverdueCompany = { companyId: "co1", name: "Insurer One", remaining: 70, oldestDays: 120, claimsCount: 2, termsDays: 90 };
+
+describe("approved vehicle follow-up in the site bell", () => {
+  beforeEach(async () => {
+    runtime.profile = { role: "manager", tenant_id: "workshop", user_id: "manager" };
+    runtime.location = { pathname: "/", search: "" };
+    Object.assign(runtime.query, { data: [], isSuccess: true, isError: false, isFetching: false, fetchStatus: "idle" });
+    Object.assign(runtime.idle, { data: { total: 4 }, isSuccess: true, isError: false, isPending: false, fetchStatus: "idle" });
+    runtime.idle.refetch.mockClear();
+    runtime.navigate.mockClear();
+    runtime.warning.mockClear();
+    await i18nReady;
+    await i18n.changeLanguage("en");
+  });
+  afterEach(() => { cleanup(); runtime.profile = null; });
+  const mount = async () => {
+    await act(async () => { render(<I18nextProvider i18n={i18n}><NotificationsBell /></I18nextProvider>); });
+  };
+
+  it("adds the confirmed count and opens the supervisor list from the alert and popup", async () => {
+    await mount();
+    expect(screen.getByRole("button", { name: en.common.notifications })).toHaveTextContent("4");
+    fireEvent.click(screen.getByRole("button", { name: /Approved vehicles with no action/ }));
+    expect(runtime.navigate).toHaveBeenCalledWith("/supervisor?alert=approval-idle");
+    expect(runtime.warning).toHaveBeenCalledTimes(1);
+    const [, popup] = runtime.warning.mock.calls[0];
+    popup.action.onClick();
+    expect(runtime.navigate).toHaveBeenCalledTimes(2);
+    cleanup();
+    await mount();
+    expect(runtime.warning).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the new alert while the insurance payment count is unavailable", async () => {
+    runtime.profile!.user_id = "supervisor";
+    Object.assign(runtime.query, { isError: true, isSuccess: false });
+    await i18n.changeLanguage("ar");
+    await mount();
+    expect(screen.getByRole("button", { name: ar.common.notifications })).toHaveTextContent("4");
+    expect(screen.getByText(ar.approvalIdleVehicles.title)).toBeVisible();
+  });
+
+  it("keeps a failed query distinct from zero and provides a retry", async () => {
+    Object.assign(runtime.idle, { isSuccess: false, isError: true });
+    await mount();
+    expect(screen.getByText(en.approvalIdleVehicles.failure)).toBeVisible();
+    expect(screen.queryByText(en.approvalIdleVehicles.title)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: en.approvalIdleVehicles.retry }));
+    expect(runtime.idle.refetch).toHaveBeenCalledTimes(1);
+    expect(runtime.warning).not.toHaveBeenCalled();
+  });
+
+  it.each(["accountant", "insurance", "technician"])("hides the workshop alert for the %s role", async role => {
+    runtime.profile!.role = role;
+    await mount();
+    expect(screen.queryByText(en.approvalIdleVehicles.title)).toBeNull();
+    expect(runtime.warning).not.toHaveBeenCalled();
+  });
+});
 
 describe.each([NotificationsBell, InsuranceOverdueBell])("%s overdue query integration", (Bell) => {
   beforeEach(async () => {

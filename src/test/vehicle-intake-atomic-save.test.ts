@@ -1,8 +1,8 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
-import {defaultVehicleEntryForm,formFromVehicleEntry,getVehicleVisitBillingKind,saveVehicleEntry} from '@/lib/vehicleEntryService';
+import {defaultVehicleEntryForm,ensureVehicleEntryForClaim,formFromVehicleEntry,getVehicleVisitBillingKind,saveVehicleEntry} from '@/lib/vehicleEntryService';
 import {emptyVehicleTechnicalDeclaration} from '@/lib/vehicleTechnicalDeclaration';
-const mock=vi.hoisted(()=>({rpc:vi.fn(),tenant:vi.fn()}));
-vi.mock('@/integrations/supabase/client',()=>({supabase:{rpc:mock.rpc}}));
+const mock=vi.hoisted(()=>({rpc:vi.fn(),tenant:vi.fn(),from:vi.fn()}));
+vi.mock('@/integrations/supabase/client',()=>({supabase:{rpc:mock.rpc,from:mock.from}}));
 vi.mock('@/lib/cloud/createCloudStore',()=>({getCurrentTenantId:mock.tenant}));
 beforeEach(()=>{vi.clearAllMocks();mock.tenant.mockResolvedValue('tenant');});
 const form=()=>({...defaultVehicleEntryForm(),customer:{...defaultVehicleEntryForm().customer,name:'Visit customer',phone:'99112233'},vehicle:{...defaultVehicleEntryForm().vehicle,plate_number:'24680',make:'Dodge',model:'Ram'}});
@@ -24,6 +24,48 @@ describe('atomic vehicle intake save',()=>{
     expect(mock.rpc).toHaveBeenCalledOnce();
     expect(mock.rpc).toHaveBeenCalledWith('save_vehicle_entry_intake',expect.objectContaining({p_entry_id:null,p_expected_updated_at:null,p_technical:input.technical_declaration.form,p_technical_revision:null,
       p_form:expect.objectContaining({customer_phone_changed:false,customer:expect.objectContaining({phone:'+96899112233'})})}));
+  });
+  it('persists the reported running status and real deliverer on a new linked workshop intake', async () => {
+    const lookup = {
+      select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), or: vi.fn().mockReturnThis(),
+      is: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+      maybeSingle: vi.fn().mockResolvedValue({ data: { id: 'claim', vehicle_id: 'vehicle' }, error: null }),
+    };
+    mock.from.mockReturnValue(lookup);
+    const received = {
+      id: 'entry', tenant_id: 'tenant', insurance_claim_id: 'claim',
+      vehicle_condition: { running_status: 'not_running' },
+      delivered_by: { full_name: 'Test driver', delivery_type: 'tow' },
+    };
+    mock.rpc.mockResolvedValue({ data: { entry: received }, error: null });
+
+    await expect(ensureVehicleEntryForClaim({
+      claimId: 'claim', customerId: 'customer', vehicleId: 'vehicle', workOrderId: 'work-order',
+      arrival: { runningStatus: 'not_running', deliveredByName: '  Test driver  ', deliveryType: 'tow' },
+    })).resolves.toMatchObject({ entry: received, created: true });
+
+    expect(mock.rpc).toHaveBeenCalledExactlyOnceWith('save_vehicle_entry_intake', expect.objectContaining({
+      p_entry_id: null,
+      p_form: expect.objectContaining({
+        customer_id: 'customer', vehicle_id: 'vehicle', insurance_claim_id: 'claim', work_order_id: 'work-order',
+        status: 'Received', vehicle_location: 'داخل الورشة', arrival_method: 'وصلت بواسطة رافعة',
+        condition: expect.objectContaining({ running_status: 'not_running', visit_purpose: 'workshop' }),
+        delivered_by: expect.objectContaining({ full_name: 'Test driver', delivery_type: 'tow' }),
+      }),
+    }));
+  });
+  it('reuses an existing claim intake without writing an arrival or replacing signatures', async () => {
+    const existing = { id: 'entry', insurance_claim_id: 'claim', status: 'Issued' };
+    mock.from.mockReturnValue({
+      select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), or: vi.fn().mockReturnThis(),
+      is: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockResolvedValue({ data: [existing], error: null }),
+    });
+    await expect(ensureVehicleEntryForClaim({
+      claimId: 'claim', arrival: { runningStatus: 'running', deliveredByName: 'Visitor', deliveryType: 'owner' },
+    })).resolves.toEqual({ entry: existing, created: false });
+    expect(mock.rpc).not.toHaveBeenCalled();
   });
   it('denies names alone before a request, but accepts a selected customer code',async()=>{
     const input=form();input.customer.phone='';await expect(saveVehicleEntry(input)).rejects.toThrow();expect(mock.rpc).not.toHaveBeenCalled();

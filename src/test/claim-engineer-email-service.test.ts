@@ -2,13 +2,41 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { functions: { invoke: api.invoke } } }));
-import { confirmedClaimEngineerEmailSent, encodeClaimEngineerGeneratedPdf, encodeClaimEngineerTechnicalPdf, persistedEntryClaimId,
+import { confirmedClaimEngineerEmailSent, encodeClaimEngineerGeneratedPdf, encodeClaimEngineerTechnicalPdf, encodeClaimEngineerTemporaryAttachment, persistedEntryClaimId,
   prepareClaimEngineerEmail, sendClaimEngineerEmail } from "@/lib/claimEngineerEmail";
 
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("crypto", webcrypto); });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("engineer packet API boundary", () => {
+  it("preserves device file bytes and uses a send action older service versions cannot silently ignore", async () => {
+    const bytes = new TextEncoder().encode("%PDF-1.4\nlocal attachment");
+    const temporary = await encodeClaimEngineerTemporaryAttachment(new File([bytes], "scan.PDF"));
+    expect(Buffer.from(temporary.base64, "base64")).toEqual(Buffer.from(bytes));
+    expect(temporary.sha256).toBe(Buffer.from(await webcrypto.subtle.digest("SHA-256", bytes)).toString("hex"));
+    expect(temporary).toMatchObject({ fileName: "scan.PDF", mimeType: "application/pdf" });
+    expect(api.invoke).not.toHaveBeenCalled();
+    api.invoke.mockResolvedValue({ data: { ok: false, error: "unsupported_channel" }, error: null });
+
+    const result = await sendClaimEngineerEmail({
+      claimId: "claim", entryId: "visit", language: "en", contextHash: "prepared",
+      selectedAttachmentIds: [], note: "", temporaryAttachments: [temporary],
+    });
+
+    expect(confirmedClaimEngineerEmailSent(result)).toBe(false);
+    expect(api.invoke).toHaveBeenCalledExactlyOnceWith("unified-message-send", { body: {
+      action: "send_claim_engineer_email_with_temporary_attachments",
+      claim_id: "claim", entry_id: "visit", language: "en", context_hash: "prepared",
+      selected_attachment_ids: [], note: "", temporary_attachments: [temporary],
+    } });
+  });
+
+  it("rejects unsupported or mismatched file types before making a request", async () => {
+    const bad = new File(["not a PDF"], "attachment.pdf", { type: "application/x-executable" });
+    await expect(encodeClaimEngineerTemporaryAttachment(bad)).rejects.toThrow("claim_email_temporary_attachment_invalid");
+    expect(api.invoke).not.toHaveBeenCalled();
+  });
+
   it("sends only a fixed owner test mode plus explicit consent, template and selected generated PDFs", async () => {
     api.invoke.mockResolvedValue({ data: { ok: true, packet: {} }, error: null });
     await prepareClaimEngineerEmail("claim", "entry", "ar", { templateId: "invoice_submission", recipientMode: "owner_test" });

@@ -259,7 +259,7 @@ describe("vehicle visit stage projection", () => {
     expect(service).toContain('entry.__inferredOrderLink = true');
     expect(badge).toContain("getLinkedVehicleVisit(source, id!)");
     const workOrderDetail = readFileSync(join(process.cwd(), "src/pages/WorkOrderDetail.tsx"), "utf8");
-    expect(workOrderDetail).toContain('<VehicleVisitBadge source="work_order" id={order.cloudId || order.id} />');
+    expect(workOrderDetail).toContain('<VehicleVisitBadge source="work_order" id={order.cloudId || order.id} tenantId={profile?.tenant_id} />');
     const routes = readFileSync(join(process.cwd(), "src/App.tsx"), "utf8");
     expect(routes).toContain('<Route path="/insurance/claims/:id" element={<InsuranceClaimDetail />} />');
     expect(realtime).toContain('insurance_claims: ["insurance_claims", "insurance_invoices", "vehicle_visit"');

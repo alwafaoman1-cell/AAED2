@@ -10,8 +10,8 @@ import { englishDocumentPages, parseEnglishDocumentPages } from "./englishOnly";
 import { englishOnlyValue } from "./languagePolicy";
 import { extractPurchaseLineItems } from "./lineItems";
 import { withDocumentDeadline } from "./timing";
-import { claimDocumentProcessing, enqueueDocumentProcessing, loadDocumentExtraction, markDocumentExtractionFailed, registerDocumentFile, scopeForDocument, persistDocumentExtraction } from "./persistence";
-import { DEFAULT_EXTRACTION_POLICY, DOCUMENT_ENGINE_VERSION, isEnglishExtractionVersion, type DocumentExtractionResult, type DocumentPage, type DocumentType, type ExtractionIssue, type ExtractionPolicy, type ExtractionProgress } from "./types";
+import { claimDocumentProcessing, enqueueDocumentProcessing, loadDocumentExtraction, loadDocumentProcessingStatus, markDocumentExtractionFailed, registerDocumentFile, scopeForDocument, persistDocumentExtraction } from "./persistence";
+import { DEFAULT_EXTRACTION_POLICY, DOCUMENT_ENGINE_VERSION, isEnglishExtractionVersion, type DocumentExtractionResult, type DocumentPage, type DocumentType, type ExtractionIssue, type ExtractionPolicy, type ExtractionProgress, type ProcessingStatus } from "./types";
 
 export interface DocumentEngineOptions {
   tenantId: string;
@@ -216,13 +216,24 @@ export async function processDocumentLocally(
   return result;
 }
 
-async function waitForExisting(tenantId: string, extractionId: string, signal?: AbortSignal, engineVersion?: string): Promise<DocumentExtractionResult> {
+async function waitForExisting(tenantId: string, extractionId: string, signal?: AbortSignal, engineVersion?: string, initialStatus?: ProcessingStatus): Promise<DocumentExtractionResult> {
   for (let attempt = 0; attempt < 180; attempt++) {
     assertActive(signal);
-    const result = await loadDocumentExtraction(tenantId, extractionId);
-    if (engineVersion && result.engineVersion && result.engineVersion !== engineVersion) throw new Error("DOCUMENT_ENGINE_VERSION_MISMATCH");
-    if (["needs_review", "extracted", "verified"].includes(result.status)) return result;
-    if (result.status === "failed") throw new Error("DOCUMENT_PREVIOUS_PROCESSING_FAILED_RETRY");
+    // A terminal enqueue/claim response can skip an extra status read. The
+    // full cloud row is still read and validated before anything is returned.
+    const snapshot = attempt === 0 && ["needs_review", "extracted", "verified"].includes(initialStatus || "")
+      ? { status: initialStatus!, engineVersion }
+      : await loadDocumentProcessingStatus(tenantId, extractionId);
+    assertActive(signal);
+    if (engineVersion && snapshot.engineVersion !== engineVersion) throw new Error("DOCUMENT_ENGINE_VERSION_MISMATCH");
+    if (snapshot.status === "failed") throw new Error("DOCUMENT_PREVIOUS_PROCESSING_FAILED_RETRY");
+    if (["needs_review", "extracted", "verified"].includes(snapshot.status)) {
+      const result = await loadDocumentExtraction(tenantId, extractionId);
+      assertActive(signal);
+      if (engineVersion && result.engineVersion !== engineVersion) throw new Error("DOCUMENT_ENGINE_VERSION_MISMATCH");
+      if (["needs_review", "extracted", "verified"].includes(result.status)) return result;
+      if (result.status === "failed") throw new Error("DOCUMENT_PREVIOUS_PROCESSING_FAILED_RETRY");
+    }
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
   throw new Error("DOCUMENT_PROCESSING_IN_PROGRESS_RETRY_LATER");
@@ -283,14 +294,14 @@ export async function extractAndPersistDocument(file: File, options: DocumentEng
     if (isDocumentWorkerEnabled() && !options.ocrFactory) {
       const queued = await enqueueDocumentProcessing(registered.id, engineVersion);
       options.onProgress?.({ stage: "ocr" });
-      const remote = await waitForExisting(options.tenantId, queued.extractionId, options.signal, `${engineVersion}-worker`);
+      const remote = await waitForExisting(options.tenantId, queued.extractionId, options.signal, `${engineVersion}-worker`, queued.status);
       const result = remote.status === "extracted" ? await parseServerPages(remote, options) : remote;
       options.onProgress?.({ stage: "done" });
       return result;
     }
     const claimed = await claimDocumentProcessing(registered.id, engineVersion);
     if (!claimed.acquired) {
-      const existing = await waitForExisting(options.tenantId, claimed.extractionId, options.signal, engineVersion);
+      const existing = await waitForExisting(options.tenantId, claimed.extractionId, options.signal, engineVersion, claimed.status);
       options.onProgress?.({ stage: "done" });
       return existing;
     }

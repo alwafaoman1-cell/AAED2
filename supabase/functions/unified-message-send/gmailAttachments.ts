@@ -3,6 +3,13 @@ export const CLAIM_EMAIL_TECHNICAL_PDF_BYTES = 3 * 1024 * 1024;
 export const CLAIM_EMAIL_REQUEST_BYTES = 12 * 1024 * 1024;
 export const CLAIM_EMAIL_GENERATED_TOTAL_BYTES = 8 * 1024 * 1024;
 export const CLAIM_EMAIL_MIME_BYTES = 35 * 1024 * 1024;
+const CLAIM_EMAIL_TEMPORARY_ATTACHMENT_COUNT = 20;
+const ATTACHMENT_EXTENSIONS = new Map<string, readonly string[]>([
+  ["application/pdf", ["pdf"]],
+  ["image/jpeg", ["jpg", "jpeg"]],
+  ["image/png", ["png"]],
+  ["image/webp", ["webp"]],
+]);
 
 export class ClaimEmailError extends Error {
   constructor(public code: string, public uncertain = false) { super(code); }
@@ -92,6 +99,35 @@ export function decodeTechnicalPdf(value: unknown): Uint8Array {
   return bytes;
 }
 
+/** Decode only data sent with this email, using the same inline budget as generated PDFs. */
+export async function decodeTemporaryClaimEmailAttachments(value: unknown, byteBudget: number): Promise<EmailBinaryAttachment[]> {
+  const invalid = "claim_email_temporary_attachment_invalid";
+  if (!Array.isArray(value) || value.length < 1 || value.length > CLAIM_EMAIL_TEMPORARY_ATTACHMENT_COUNT) throw new ClaimEmailError(invalid);
+  const attachments: EmailBinaryAttachment[] = [];
+  let remaining = byteBudget;
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new ClaimEmailError(invalid);
+    const { fileName: submittedName, mimeType, base64: encoded, sha256 } = item as Record<string, unknown>;
+    const fileName = checkedFilename(submittedName);
+    const extension = /\.([a-z]+)$/i.exec(fileName)?.[1].toLowerCase() ?? "";
+    if (typeof mimeType !== "string" || !ATTACHMENT_EXTENSIONS.get(mimeType)?.includes(extension)
+      || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)
+      || typeof encoded !== "string" || encoded.length === 0 || encoded.length % 4 !== 0) throw new ClaimEmailError(invalid);
+    if (encoded.length > 4 * Math.ceil(remaining / 3)) throw new ClaimEmailError("claim_email_too_large");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new ClaimEmailError(invalid);
+    const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+    if (encoded.length / 4 * 3 - padding > remaining) throw new ClaimEmailError("claim_email_too_large");
+    let binary: string;
+    try { binary = atob(encoded); } catch { throw new ClaimEmailError(invalid); }
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+    if (!validAttachmentMagic(bytes, mimeType) || await sha256Hex(bytes) !== sha256) throw new ClaimEmailError(invalid);
+    attachments.push({ id: "temporary:" + attachments.length, fileName, mimeType, bytes, sha256 });
+    remaining -= bytes.byteLength;
+  }
+  return attachments;
+}
+
 function base64(bytes: Uint8Array): string {
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
@@ -172,7 +208,7 @@ export function buildClaimEmailMime(input: { from: string; to: string; subject: 
   add(`--${boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrappedBase64(encoder.encode(input.text))}\r\n`);
   for (const file of input.attachments) {
     const name = checkedFilename(file.fileName);
-    if (!["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(file.mimeType)) throw new ClaimEmailError("claim_email_unsupported_mime");
+    if (!ATTACHMENT_EXTENSIONS.has(file.mimeType)) throw new ClaimEmailError("claim_email_unsupported_mime");
     add(`--${boundary}\r\nContent-Type: ${file.mimeType}\r\n${filenameDisposition(name)}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrappedBase64(file.bytes)}\r\n`);
   }
   add(`--${boundary}--\r\n`);

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Download, Eye, FileText, Image, Loader2, Mail, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Download, Eye, FileText, Image, Languages, Loader2, Mail, RefreshCw, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -24,14 +25,21 @@ import { downloadPdfBlob } from "@/lib/pdfFileDownload";
 interface Props { open: boolean; onOpenChange: (open: boolean) => void; claimId: string; entryId?: string; allowOwnerTest?: boolean }
 interface PreparedPdf { blob: Blob; payload: ClaimEngineerGeneratedPdf }
 interface TemporarySelection { scope: string; files: { id: number; file: File }[] }
+interface AttachmentSelection { scope: string; ids: string[] }
+type SendLanguage = "en" | "ar";
 const bytesLabel = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 const temporaryAttachmentScope = (packet: ClaimEngineerEmailPacket, recipientMode: ClaimEngineerEmailRecipientMode) =>
   JSON.stringify([packet.claimId, packet.entryId, recipientMode, packet.recipient.id, packet.recipient.email]);
+const emailReviewScope = (packet: ClaimEngineerEmailPacket, recipientMode: ClaimEngineerEmailRecipientMode, templateId: ClaimEngineerEmailTemplateId) =>
+  JSON.stringify([temporaryAttachmentScope(packet, recipientMode), templateId]);
 
 export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, entryId, allowOwnerTest = false }: Props) {
   const { i18n } = useTranslation();
-  const language = i18n.language.startsWith("en") ? "en" : "ar";
-  const text = (ar: string, en: string) => language === "en" ? en : ar;
+  const uiLanguage = i18n.language.startsWith("en") ? "en" : "ar";
+  const direction = uiLanguage === "en" ? "ltr" : "rtl";
+  const text = (ar: string, en: string) => uiLanguage === "en" ? en : ar;
+  const [sendLanguage, setSendLanguage] = useState<SendLanguage>("en");
+  const sendLanguageLabel = sendLanguage === "en" ? text("الإنجليزية", "English") : text("العربية", "Arabic");
   const [packet, setPacket] = useState<ClaimEngineerEmailPacket | null>(null);
   const [loadedOptions, setLoadedOptions] = useState("");
   const [entries, setEntries] = useState<ClaimEngineerEmailVisit[]>([]);
@@ -58,14 +66,15 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   const pdfCache = useRef(new Map<string, Promise<PreparedPdf>>());
   const renderQueue = useRef<Promise<unknown>>(Promise.resolve());
   const visitScope = useRef({ identity: "", id: entryId });
-  const uncertainContexts = useRef(new Set<string>());
+  const uncertainScopes = useRef(new Set<string>());
+  const attachmentSelectionBeforeLanguageChange = useRef<AttachmentSelection | null>(null);
 
   const load = useCallback(async (visitId?: string) => {
     const request = ++generation.current;
     setLoading(true); setError(""); setPacket(null); setPrepared({}); setPdfErrors({}); setSelected([]); setStale(false); setPreviewId(""); setOwnerConfirmed(false); setDelivery("");
     setTemporaryError("");
     try {
-      const result = await prepareClaimEngineerEmail(claimId, visitId, language, { templateId, recipientMode });
+      const result = await prepareClaimEngineerEmail(claimId, visitId, sendLanguage, { templateId, recipientMode });
       if (request !== generation.current) return;
       if (result.ok === false) {
         setError(result.error);
@@ -76,12 +85,19 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
       setTemporarySelection(current => (
         next.supportsTemporaryAttachments === true && current?.scope === temporaryAttachmentScope(next, recipientMode) ? current : null
       ));
-      setPacket(next); setLoadedOptions(`${claimId}:${language}:${templateId}:${recipientMode}`); setChosenEntry(next.entryId); visitScope.current.id = next.entryId;
-      setSelected(defaultClaimEngineerDocumentSelection([...next.attachments, ...claimEngineerGeneratedDocuments(next)]));
-      setDelivery(uncertainContexts.current.has(next.contextHash) ? "unconfirmed" : "");
+      setPacket(next); setLoadedOptions(`${claimId}:${sendLanguage}:${templateId}:${recipientMode}`); setChosenEntry(next.entryId); visitScope.current.id = next.entryId;
+      const scope = emailReviewScope(next, recipientMode, templateId);
+      const files = [...next.attachments, ...claimEngineerGeneratedDocuments(next)];
+      const previousSelection = attachmentSelectionBeforeLanguageChange.current;
+      attachmentSelectionBeforeLanguageChange.current = null;
+      const availableIds = new Set(files.map(file => file.id));
+      setSelected(previousSelection?.scope === scope
+        ? previousSelection.ids.filter(id => availableIds.has(id))
+        : defaultClaimEngineerDocumentSelection(files));
+      setDelivery(uncertainScopes.current.has(scope) ? "unconfirmed" : "");
     } catch { if (request === generation.current) setError("claim_email_prepare_failed"); }
     finally { if (request === generation.current) setLoading(false); }
-  }, [claimId, language, templateId, recipientMode]);
+  }, [claimId, sendLanguage, templateId, recipientMode]);
 
   useEffect(() => {
     setTemporarySelection(null);
@@ -89,10 +105,22 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   }, [open, claimId, entryId]);
 
   useEffect(() => {
-    if (!open) { pdfCache.current.clear(); setPreviewId(""); setPrepared({}); return; }
-    const identity = `${claimId}:${entryId || ""}`;
-    if (visitScope.current.identity !== identity) { visitScope.current = { identity, id: entryId }; setEntries([]); }
     setNote("");
+  }, [open, claimId, entryId, templateId, recipientMode]);
+
+  useEffect(() => {
+    if (!open) {
+      attachmentSelectionBeforeLanguageChange.current = null;
+      pdfCache.current.clear();
+      setSendLanguage("en"); setPreviewId(""); setPrepared({});
+      return;
+    }
+    const identity = `${claimId}:${entryId || ""}`;
+    if (visitScope.current.identity !== identity) {
+      attachmentSelectionBeforeLanguageChange.current = null;
+      visitScope.current = { identity, id: entryId };
+      setEntries([]);
+    }
     void load(visitScope.current.id);
     return () => { generation.current += 1; };
   }, [open, claimId, entryId, load]);
@@ -107,11 +135,11 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
     void (async () => {
       for (const document of generated.filter(file => selected.includes(file.id) || previewId === file.id)) {
         if (cancelled) return;
-        const key = `${language}:${document.id}:${document.sourceHash}`;
+        const key = `${sendLanguage}:${document.id}:${document.sourceHash}`;
         let task = pdfCache.current.get(key);
         if (!task) {
           task = renderQueue.current.catch(() => undefined).then(async () => {
-            const blob = await buildClaimEngineerDocumentPdf(document, language);
+            const blob = await buildClaimEngineerDocumentPdf(document, sendLanguage);
             return { blob, payload: await encodeClaimEngineerGeneratedPdf(blob, document) };
           });
           renderQueue.current = task;
@@ -122,7 +150,7 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
       }
     })();
     return () => { cancelled = true; };
-  }, [open, packet, generated, selected, previewId, language]);
+  }, [open, packet, generated, selected, previewId, sendLanguage]);
 
   const preview = prepared[previewId];
   useEffect(() => {
@@ -185,13 +213,23 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   const ownerTest = recipientMode === "owner_test";
   const recipientReady = Boolean(packet?.recipient.email?.trim()) && (!ownerTest || (allowOwnerTest && packet?.ownerTestAllowed && packet.recipient.email.toLowerCase() === CLAIM_ENGINEER_OWNER_TEST_EMAIL));
   const generatedReady = selectedGenerated.every(file => prepared[file.id] && !pdfErrors[file.id]);
-  const canSend = Boolean(packet && loadedOptions === `${claimId}:${language}:${templateId}:${recipientMode}` && !loading && !sending && !delivery && !error && gmailReady && recipientReady && generatedReady
+  const canSend = Boolean(packet && loadedOptions === `${claimId}:${sendLanguage}:${templateId}:${recipientMode}` && !loading && !sending && !delivery && !error && gmailReady && recipientReady && generatedReady
     && !overLimit && (selected.length > 0 || temporaryFiles.length > 0) && (!ownerTest || ownerConfirmed));
   const locked = sending || Boolean(delivery);
+
+  function changeSendLanguage(value: string) {
+    if ((value !== "en" && value !== "ar") || value === sendLanguage || loading || locked || sendingLock.current) return;
+    if (packet) {
+      attachmentSelectionBeforeLanguageChange.current = { scope: emailReviewScope(packet, recipientMode, templateId), ids: selected };
+    }
+    setPacket(null);
+    setSendLanguage(value);
+  }
 
   async function send() {
     if (!canSend || !packet || sendingLock.current) return;
     const request = generation.current;
+    const scope = emailReviewScope(packet, recipientMode, templateId);
     sendingLock.current = true;
     setSending(true); setError("");
     setTemporaryError("");
@@ -205,23 +243,23 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
         }
         if (request !== generation.current) return;
       }
-      const result = await sendClaimEngineerEmail({ claimId: packet.claimId, entryId: packet.entryId, language, contextHash: packet.contextHash,
+      const result = await sendClaimEngineerEmail({ claimId: packet.claimId, entryId: packet.entryId, language: sendLanguage, contextHash: packet.contextHash,
         selectedAttachmentIds: selected, note, templateId, recipientMode, generatedPdfs: selectedGenerated.map(file => prepared[file.id].payload),
         ...(temporaryAttachments.length ? { temporaryAttachments } : {}),
         ...(ownerTest ? { confirmOwnerTest: ownerConfirmed } : {}) });
       if (request !== generation.current) {
-        if (!confirmedClaimEngineerEmailSent(result) && (result.ok === true || result.error === "claim_email_delivery_unconfirmed")) uncertainContexts.current.add(packet.contextHash);
+        if (!confirmedClaimEngineerEmailSent(result) && (result.ok === true || result.error === "claim_email_delivery_unconfirmed")) uncertainScopes.current.add(scope);
         return;
       }
       if (confirmedClaimEngineerEmailSent(result)) {
         setTemporarySelection(null);
         setDelivery("sent");
       }
-      else if (result.ok === true || result.error === "claim_email_delivery_unconfirmed") { uncertainContexts.current.add(packet.contextHash); setDelivery("unconfirmed"); }
+      else if (result.ok === true || result.error === "claim_email_delivery_unconfirmed") { uncertainScopes.current.add(scope); setDelivery("unconfirmed"); }
       else if (result.error === "claim_email_context_changed") { await load(packet.entryId); setStale(true); }
       else setError(result.error);
     } catch {
-      uncertainContexts.current.add(packet.contextHash);
+      uncertainScopes.current.add(scope);
       if (request === generation.current) setDelivery("unconfirmed");
     } finally {
       sendingLock.current = false;
@@ -261,16 +299,32 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   }
 
   return <Dialog open={open} onOpenChange={next => { if (!sending) onOpenChange(next); }}>
-    <DialogContent className="max-h-[95dvh] overflow-y-auto sm:max-w-3xl" dir={language === "en" ? "ltr" : "rtl"}>
+    <DialogContent className="max-h-[95dvh] overflow-y-auto sm:max-w-3xl" dir={direction}>
       <DialogHeader className="text-start">
-        <DialogTitle className="flex items-center gap-2 pe-7"><Mail size={20} />{text("نماذج إرسال المهندس", "Engineer email templates")}</DialogTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2 pe-8 rtl:pe-0 rtl:ps-8">
+          <DialogTitle className="flex min-w-0 items-center gap-2"><Mail size={20} className="shrink-0" aria-hidden="true" />{text("نماذج إرسال المهندس", "Engineer email templates")}</DialogTitle>
+          <DropdownMenu dir={direction} modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="outline" size="sm" className="min-h-11 gap-2" disabled={loading || locked}>
+                <Languages size={16} aria-hidden="true" />
+                {text("لغة الإرسال", "Send language")}{": "}{sendLanguageLabel}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup value={sendLanguage} onValueChange={changeSendLanguage}>
+                <DropdownMenuRadioItem value="en" className="min-h-11">{text("الإنجليزية", "English")}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="ar" className="min-h-11">{text("العربية", "Arabic")}</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         <DialogDescription>{text("اختر القالب والملفات، وراجع البيانات المحفوظة قبل إرسال رسالة واحدة بمرفقات مستقلة.", "Choose a template and files, then review saved details before sending one email with separate attachments.")}</DialogDescription>
       </DialogHeader>
       <div className="grid min-w-0 gap-3 sm:grid-cols-2">
         <div className="space-y-1"><Label htmlFor="engineer-email-template">{text("قالب الرسالة", "Email template")}</Label>
           <select id="engineer-email-template" className="min-h-11 w-full rounded-md border bg-background p-2" value={templateId} disabled={sending || loading}
             onChange={event => setTemplateId(event.target.value as ClaimEngineerEmailTemplateId)}>
-            {CLAIM_ENGINEER_EMAIL_TEMPLATES.map(id => <option key={id} value={id}>{claimEngineerTemplateLabel(id, language)}</option>)}
+            {CLAIM_ENGINEER_EMAIL_TEMPLATES.map(id => <option key={id} value={id}>{claimEngineerTemplateLabel(id, uiLanguage)}</option>)}
           </select></div>
         {allowOwnerTest && <div className="space-y-1"><Label htmlFor="engineer-email-mode">{text("وجهة الإرسال", "Send destination")}</Label>
           <select id="engineer-email-mode" className="min-h-11 w-full rounded-md border bg-background p-2" value={recipientMode} disabled={sending || loading}
@@ -304,17 +358,17 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
           ? errorText(ownerTest ? "claim_email_owner_test_forbidden" : "claim_email_engineer_email_required") : errorText(packet.gmail.enabled ? "claim_email_gmail_not_configured" : "claim_email_gmail_disabled")}</p>}
         {packet.statusSummary && packet.statusSummary.length > 0 && <section className="rounded-md border bg-muted/20 p-3" aria-label={text("الفحص والحالة المحفوظة", "Saved inspection and status")}>
           <h3 className="mb-2 text-sm font-semibold">{text("الفحص وحالة المركبة — من السجلات المحفوظة", "Vehicle inspection and status — saved records")}</h3>
-          <dl className="grid gap-3 sm:grid-cols-2">{packet.statusSummary.map(item => <div key={item.key} className="min-w-0"><dt className="text-xs text-muted-foreground">{item.label}</dt><dd className="whitespace-pre-wrap break-words text-sm">{item.value ?? text("لم يُسجّل", "Not recorded")}</dd><dd className="break-words text-xs text-muted-foreground">{text("المصدر", "Source")}: {claimEngineerSummarySourceLabel(item.source, language)}</dd></div>)}</dl>
+          <dl className="grid gap-3 sm:grid-cols-2">{packet.statusSummary.map(item => <div key={item.key} className="min-w-0"><dt className="text-xs text-muted-foreground">{item.label}</dt><dd className="whitespace-pre-wrap break-words text-sm">{item.value ?? text("لم يُسجّل", "Not recorded")}</dd><dd className="break-words text-xs text-muted-foreground">{text("المصدر", "Source")}: {claimEngineerSummarySourceLabel(item.source, uiLanguage)}</dd></div>)}</dl>
         </section>}
         <div className="space-y-1"><Label htmlFor="engineer-email-subject">{text("عنوان الرسالة", "Email subject")}</Label><Input id="engineer-email-subject" readOnly dir="ltr" value={packet.subject} /></div>
-        <div className="rounded-md border bg-muted/20 p-3" aria-label={text("معاينة الرسالة", "Email preview")}><p className="whitespace-pre-wrap break-words text-sm">{packet.body}{note.trim() ? `\n\n${note.trim()}` : ""}</p></div>
+        <div className="rounded-md border bg-muted/20 p-3" aria-label={text("معاينة الرسالة", "Email preview")} lang={sendLanguage} dir={sendLanguage === "ar" ? "rtl" : "ltr"}><p className="whitespace-pre-wrap break-words text-sm">{packet.body}{note.trim() ? `\n\n${note.trim()}` : ""}</p></div>
         <fieldset className="min-w-0 space-y-3" disabled={locked}><legend className="mb-1 text-sm font-semibold">{text("مرفقات النظام", "Saved attachments")} · {selected.length}</legend>
           <p className="text-xs text-muted-foreground">{text("كل ملف مرفق مستقل. يمكنك إلغاء تحديد أي ملف؛ النسخ الأصلية والتواقيع تبقى محفوظة.", "Each file is a separate attachment. Any file can be deselected; originals and signatures remain saved.")}</p>
           {CLAIM_ENGINEER_DOCUMENT_ORDER.map(kind => {
             const originals = packet.attachments.filter(file => file.kind === kind);
             const documents = generated.filter(file => file.kind === kind);
             if (!originals.length && !documents.length) return null;
-            return <div key={kind} className="space-y-2"><h4 className="text-sm font-medium">{claimEngineerDocumentLabel(kind, language)}</h4>
+            return <div key={kind} className="space-y-2"><h4 className="text-sm font-medium">{claimEngineerDocumentLabel(kind, uiLanguage)}</h4>
               {originals.map(file => <label key={file.id} className="flex min-h-12 cursor-pointer items-start gap-3 rounded-md border p-3">
                 <Checkbox className="mt-1" checked={selected.includes(file.id)} onCheckedChange={checked => toggle(file.id, checked === true)} aria-label={file.fileName} />
                 {kind === "vehicle_photo" ? <Image size={17} className="mt-1 shrink-0" /> : <FileText size={17} className="mt-1 shrink-0" />}

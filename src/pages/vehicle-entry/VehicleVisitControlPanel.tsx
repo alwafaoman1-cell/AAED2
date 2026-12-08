@@ -40,7 +40,7 @@ function localDateTime() {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export function VehicleVisitControlPanel({ entryId, supervisor = false, onRequestWorkOrderStatus, onRequestHandover, onRequestClaimApproval, supervisorActions,compact=false,initialAction }: {
+export function VehicleVisitControlPanel({ entryId, supervisor = false, onRequestWorkOrderStatus, onRequestHandover, onRequestClaimApproval, supervisorActions,compact=false,initialAction,presentation="default" }: {
   entryId: string;
   supervisor?: boolean;
   onRequestWorkOrderStatus?: () => void;
@@ -49,6 +49,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
   supervisorActions?: ReactNode;
   compact?:boolean;
   initialAction?:VehicleCenterActionRequest;
+  presentation?: "default" | "workspace";
 }) {
   const { t, i18n } = useTranslation();
   const { user, profile, hasRole } = useAuth();
@@ -74,8 +75,10 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
 
   // Separate cache identity prevents an existing full operational-file query
   // from injecting invoice/expense data into the tablet's lightweight view.
-  const readDetail = () => supervisor || compact ? getVehicleVisitDetail(entryId, { includeOperationalFile: false }) : getVehicleVisitDetail(entryId);
-  const detailKey = supervisor || compact ? ["vehicle_visit", "detail", entryId, supervisor?"supervisor":"compact", profile?.tenant_id] : ["vehicle_visit", "detail", entryId];
+  const workspace = presentation === "workspace";
+  const lightweight = supervisor || compact || workspace;
+  const readDetail = () => lightweight ? getVehicleVisitDetail(entryId, { includeOperationalFile: false }) : getVehicleVisitDetail(entryId);
+  const detailKey = workspace ? ["vehicle_visit", "detail", entryId, "workspace-summary", profile?.tenant_id] : supervisor || compact ? ["vehicle_visit", "detail", entryId, supervisor?"supervisor":"compact", profile?.tenant_id] : ["vehicle_visit", "detail", entryId];
   const detail = useQuery({ queryKey: detailKey, queryFn: readDetail, staleTime: 5_000, refetchOnWindowFocus: "always",refetchOnMount:initialAction?"always":true });
   const staff = useQuery({ queryKey: ["vehicle_visit", "staff", profile?.tenant_id], queryFn: listVehicleVisitStaff, staleTime: 300_000 });
   const visit = detail.data;
@@ -91,7 +94,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
   // when expanded (or to recover the previous stage of a cancelled visit).
   const historyQuery = useQuery({
     queryKey: ["vehicle_visit", "transitions", entryId, profile?.tenant_id],
-    enabled: (supervisor || compact) && Boolean(profile?.tenant_id) && (historyOpen || current === "cancelled"),
+    enabled: lightweight && Boolean(profile?.tenant_id) && (historyOpen || current === "cancelled"),
     queryFn: async () => {
       const { data, error } = await supabase.from("vehicle_visit_transitions").select("*")
         .eq("tenant_id", profile!.tenant_id).eq("entry_id", entryId).order("revision", { ascending: false }).limit(500);
@@ -99,7 +102,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
       return (data || []) as VehicleVisitTransition[];
     }, staleTime: 5_000,
   });
-  const transitions = supervisor || compact ? historyQuery.data || [] : visit?.transitions || [];
+  const transitions = lightweight ? historyQuery.data || [] : visit?.transitions || [];
   const next = current ? ORDER[ORDER.indexOf(current) + 1] : undefined;
   const previous = current === "cancelled"
     ? transitions[0]?.from_stage || undefined
@@ -299,7 +302,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
   </>;
 
   return <Card className={`space-y-4 p-4 ${supervisor ? "[&_button]:min-h-11 [&_input]:min-h-11 [&_summary]:min-h-11 [&_select]:min-h-11" : ""}`} dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"}>
-    <div className="flex flex-wrap items-start justify-between gap-3">
+    {!workspace && <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 className={`flex items-center gap-2 ${supervisor ? "text-base" : "text-lg"} font-bold`}><ClipboardList className="h-5 w-5" aria-hidden="true" />{t(supervisor ? "vehicleVisit.stage" : "vehicleVisit.operationalFile")}</h2>
         <p className="text-xs leading-5 text-muted-foreground">{t(supervisor ? "supervisorWorkspace:stageGuide" : "vehicleVisit.subtitle")}</p>
@@ -308,8 +311,8 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
         {visit.operationalStage !== "needs_review" && <Badge variant="secondary">{stageLabel(visit.operationalStage)}</Badge>}
         {visit.reviewReason && <Badge variant="destructive">{stageLabel("needs_review")}</Badge>}
       </div>
-    </div>
-    <p className="text-sm text-muted-foreground">{t(billingKind === "insurance" ? "vehicleVisit.insuranceFlow" : "vehicleVisit.cashFlow")}</p>
+    </div>}
+    {!workspace && <p className="text-sm text-muted-foreground">{t(billingKind === "insurance" ? "vehicleVisit.insuranceFlow" : "vehicleVisit.cashFlow")}</p>}
     {visit.reviewReason && <div role="status" className="flex items-start gap-2 rounded-lg border border-warning/50 bg-warning/5 p-3 text-sm text-warning">
       <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <div className="min-w-0 space-y-2">
@@ -344,10 +347,10 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
         <span className="mx-auto mb-1 flex h-6 w-6 items-center justify-center rounded-full border border-current tabular-nums">{index + 1}</span>{stageLabel(value)}
       </li>)}
     </ol>}
-    {supervisor || compact ? <details className="rounded-lg border border-border p-2 text-sm">
+    {!workspace && (supervisor || compact ? <details className="rounded-lg border border-border p-2 text-sm">
       <summary className="cursor-pointer py-2 text-xs font-medium">{t("supervisorWorkspace:visitDetails")}</summary>{referenceCards}
-    </details> : referenceCards}
-    {!supervisor && !compact && (visit.documentFiles.length > 0 || visit.expenses.length > 0 || visit.cashInvoices.length > 0 || visit.insuranceInvoices.length > 0) &&
+    </details> : referenceCards)}
+    {!workspace && !supervisor && !compact && (visit.documentFiles.length > 0 || visit.expenses.length > 0 || visit.cashInvoices.length > 0 || visit.insuranceInvoices.length > 0) &&
       <details className="rounded-lg border border-border p-3"><summary className="cursor-pointer font-semibold">{t("vehicleVisit.operationalFile")} · {t("vehicleVisit.documents")} / {t("vehicleVisit.expenses")}</summary>
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           <section><h3 className="text-sm font-semibold">{t("vehicleVisit.documents")}</h3><div className="mt-2 space-y-1">
@@ -362,14 +365,13 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
       </details>}
     {entry.vehicle_condition?.review_return && <section className="rounded-lg border p-3 text-sm space-y-2"><h3 className="font-semibold">{i18n.language.startsWith("en") ? "Review visit after delivery" : "زيارة مراجعة بعد التسليم"}</h3><Link className="text-primary underline" to={`/vehicle-entry/${entry.vehicle_condition.review_return.source_entry_id}`}>{entry.vehicle_condition.review_return.source_entry_number} / {entry.vehicle_condition.review_return.source_handover_number}</Link><p>{entry.vehicle_condition.review_return.reason}</p><p>{entry.vehicle_condition.review_return.arrival_condition}</p><p className="whitespace-pre-wrap">{entry.vehicle_condition.review_return.notes}</p></section>}
     {current === "delivered" && <VehicleReviewReturnAction entryId={entryId} />}
-    <VehicleVisitLocationPanel ref={locationActions} visit={visit} onChanged={refreshVisit} onManagerLocation={managerControlsAvailable?presence=>managerActions.current?.open({presence}):undefined}/>
-    <VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/>
-    {!supervisor && <VehicleVisitInlineActions ref={inlineActions} entry={entry} onChanged={refreshVisit} hideDeliveryAction={Boolean(canOpenHandover)}/>}
+    {!workspace && <><VehicleVisitLocationPanel ref={locationActions} visit={visit} onChanged={refreshVisit} onManagerLocation={managerControlsAvailable?presence=>managerActions.current?.open({presence}):undefined}/><VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/></>}
+    {!supervisor && <VehicleVisitInlineActions ref={inlineActions} entry={entry} onChanged={refreshVisit} hideDeliveryAction={Boolean(canOpenHandover)} hideStatusAction={workspace && canReviewOrder} presentation={presentation}/>}
     <div className="flex flex-wrap gap-2">
       {!supervisor && <VehicleEntryInspectionAction entry={visit.entry} tab={getVehicleCenterTab(visit)} />}
       {canAdvance && next && <Button variant={supervisor ? "default" : "outline"} disabled={(Boolean(nextBlocker)&&!canOpenClaimApproval&&!canOpenHandover&&!canReviewOrder) || mutation.isPending} onClick={handleNext}><ArrowRight className="me-2 h-4 w-4 rtl:rotate-180" aria-hidden="true" />{canOpenClaimApproval ? t("vehicleVisitMessages.approve") : canReviewOrder?t('vehicleVisitWorkspace.reviewOrder'):`${t("vehicleVisit.next")}: ${stageLabel(next)}`}</Button>}
-      {!supervisor && canManage && !managerControlsAvailable && current && previous && <Button variant="outline" disabled={Boolean(reverseBlocker)} onClick={() => beginTransition(previous)}><ArrowDown className="me-2 h-4 w-4" />{t("vehicleVisit.back")}</Button>}
-      {!supervisor && !claim && canManage && !visit.reviewReason && current !== "cancelled" && current !== "delivered" && current &&
+      {!workspace && !supervisor && canManage && !managerControlsAvailable && current && previous && <Button variant="outline" disabled={Boolean(reverseBlocker)} onClick={() => beginTransition(previous)}><ArrowDown className="me-2 h-4 w-4" />{t("vehicleVisit.back")}</Button>}
+      {!workspace && !supervisor && !claim && canManage && !visit.reviewReason && current !== "cancelled" && current !== "delivered" && current &&
         <Button variant="outline" disabled={Boolean(cancelBlocker)} onClick={() => beginTransition('cancelled')}>{t("vehicleVisit.cancel")}</Button>}
     </div>
     {supervisorActions}
@@ -379,14 +381,18 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     {canAdvance && nextBlocker && <div role="status" className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">{nextBlocker==='deliveryWorkOrderConflict'?t('vehicleVisitWorkspace.deliveryConflict'):t(`vehicleVisit.${nextBlocker}`)}{supervisor && prerequisiteHref && !canReviewOrder && nextBlocker !== "claimApprovalRequired" && <>{" "}{["workOrderStatusInvalid", "finishWorkFirst"].includes(nextBlocker) && onRequestWorkOrderStatus
       ? <Button variant="outline" onClick={onRequestWorkOrderStatus}>{t("vehicleVisit.openPrerequisite")}</Button>
       : <Link to={prerequisiteHref} className="inline-flex min-h-11 items-center font-semibold underline">{t("vehicleVisit.openPrerequisite")}</Link>}</>}</div>}
+    {workspace && <details className="rounded-lg border border-border p-3">
+      <summary className="min-h-11 cursor-pointer py-2 font-semibold">{i18n.language.startsWith("en") ? "Location and administrative corrections" : "الموقع والتصحيحات الإدارية"}</summary>
+      <div className="space-y-3 pt-3"><VehicleVisitLocationPanel ref={locationActions} visit={visit} onChanged={refreshVisit} onManagerLocation={managerControlsAvailable?presence=>managerActions.current?.open({presence}):undefined}/><VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/></div>
+    </details>}
     {!supervisor && !claim && canManage && !visit.reviewReason && current !== "cancelled" && current !== "delivered" && cancelBlocker &&
       <p className="text-sm text-muted-foreground">{t(`vehicleVisit.${cancelBlocker}`)}</p>}
-    {supervisor && canManage && current && <details className="rounded-lg border border-border p-2 text-sm">
+    {(supervisor || workspace) && canManage && current && <details className="rounded-lg border border-border p-2 text-sm">
       <summary className="cursor-pointer py-2 text-xs font-medium">{t("supervisorWorkspace:advancedActions")}</summary>
       <div className="space-y-2 pt-2">
         <div className="flex flex-wrap gap-2">
           {previous && !managerControlsAvailable && <Button variant="outline" disabled={Boolean(reverseBlocker) || mutation.isPending} onClick={() => beginTransition(previous)}>{t("vehicleVisit.back")}</Button>}
-          {!visit.reviewReason && current !== "cancelled" && current !== "delivered" && <Button variant="outline" disabled={Boolean(cancelBlocker) || mutation.isPending} onClick={() => beginTransition('cancelled')}>{t("vehicleVisit.cancel")}</Button>}
+          {(!workspace || !claim) && !visit.reviewReason && current !== "cancelled" && current !== "delivered" && <Button variant="outline" disabled={Boolean(cancelBlocker) || mutation.isPending} onClick={() => beginTransition('cancelled')}>{t("vehicleVisit.cancel")}</Button>}
         </div>
         {reverseBlocker && !managerControlsAvailable && <p role="status" className="text-xs leading-5 text-muted-foreground">{t("supervisorWorkspace:reverseSourceFirst")}</p>}
         {reverseBlocker && !managerControlsAvailable && onRequestWorkOrderStatus && <Button variant="outline" onClick={onRequestWorkOrderStatus}>{t("supervisorWorkspace:reviewSource")}</Button>}
@@ -395,12 +401,12 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     </details>}
     {visit.reviewReason && !reopenedInsuranceVisit && <p className="text-sm text-muted-foreground">{t("vehicleVisit.reviewBlocked")}</p>}
     <details className="rounded-lg border border-border p-3" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer font-semibold">{t("vehicleVisit.history")}{(!supervisor && !compact) || historyQuery.isSuccess ? ` (${transitions.length})` : ""}</summary>
+      <summary className="min-h-11 cursor-pointer py-2 font-semibold">{t("vehicleVisit.history")}{!lightweight || historyQuery.isSuccess ? ` (${transitions.length})` : ""}</summary>
       <div className="mt-3 space-y-2">
-        {(supervisor || compact) && historyOpen && historyQuery.isPending && <p role="status">{t("supervisorWorkspace:loading")}</p>}
-        {(supervisor || compact) && historyQuery.isError && <div role="alert"><p>{t("supervisorWorkspace:loadError")}</p><Button variant="outline" onClick={() => void historyQuery.refetch()}>{t("supervisorWorkspace:retry")}</Button></div>}
-        {((!supervisor && !compact) || historyQuery.isSuccess) && transitions.length === 0 && <p className="text-sm text-muted-foreground">{t("vehicleVisit.noHistory")}</p>}
-        {(!(supervisor || compact) || !historyQuery.isError) && transitions.map((event) => <div key={event.id} className="rounded-lg bg-muted/50 p-3 text-sm">
+        {lightweight && historyOpen && historyQuery.isPending && <p role="status">{t("supervisorWorkspace:loading")}</p>}
+        {lightweight && historyQuery.isError && <div role="alert"><p>{t("supervisorWorkspace:loadError")}</p><Button variant="outline" onClick={() => void historyQuery.refetch()}>{t("supervisorWorkspace:retry")}</Button></div>}
+        {(!lightweight || historyQuery.isSuccess) && transitions.length === 0 && <p className="text-sm text-muted-foreground">{t("vehicleVisit.noHistory")}</p>}
+        {(!lightweight || !historyQuery.isError) && transitions.map((event) => <div key={event.id} className="rounded-lg bg-muted/50 p-3 text-sm">
           <div className="flex flex-wrap justify-between gap-2"><strong>{stageLabel(event.from_stage)} → {stageLabel(event.to_stage)}</strong><time dir="ltr">{new Date(event.occurred_at).toLocaleString(i18n.language)}</time></div>
           <div className="text-xs text-muted-foreground">{event.source} · {event.responsible_user_id || "—"}</div>
           {event.notes && <p>{event.notes}</p>}{event.reason && <p>{t("vehicleVisit.reason")}: {event.reason}</p>}

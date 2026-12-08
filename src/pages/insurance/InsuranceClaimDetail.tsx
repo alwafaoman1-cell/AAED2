@@ -107,6 +107,7 @@ import { ensureVehicleEntryForClaim, getVehicleEntryByClaimId, type VehicleEntry
 import type { VehicleRunningStatus } from "@/lib/vehicleRunningStatus";
 import { VehicleRunningStatusField } from "@/components/vehicle-entry/VehicleRunningStatusField";
 import { VehicleVisitBadge } from "@/components/vehicles/VehicleVisitBadge";
+import { VehicleVisitNotes } from "@/components/vehicle-entry/VehicleVisitNotes";
 import { buildCancelledClaimVehicleHandoverHtml } from "@/lib/cancelledClaimVehicleHandover";
 import { cancelLatestFinalizedVehicleHandover } from "@/lib/vehicleDeliveryReceipt";
 import ReopenClaimDialog from "@/components/insurance/ReopenClaimDialog";
@@ -2680,6 +2681,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
             {vehicleEntryByClaimQuery.data ? <Button variant="outline" className="min-h-11 gap-2 whitespace-normal" onClick={() => navigate(`/vehicle-entry/${vehicleEntryByClaimQuery.data.id}`)}><Car size={16} className="shrink-0" />{workspaceText("فتح ملف المركبة", "Open vehicle file")}</Button> : <Button id="claim-record-vehicle-arrival" variant="outline" className="min-h-11 gap-2 whitespace-normal" onClick={openClaimArrival} disabled={registeringVehicleEntry || vehicleEntryByClaimQuery.isLoading || vehicleEntryByClaimQuery.isError || status === "cancelled"}><Car size={16} className="shrink-0" />{registeringVehicleEntry ? workspaceText("جارٍ تسجيل الدخول...", "Recording arrival…") : workspaceText("تسجيل دخول المركبة", "Record vehicle arrival")}</Button>}
           </div>
           {vehicleEntryByClaimQuery.isError && <p role="alert" className="text-sm text-destructive">{t("vehicleVisit.entryLinkReview")}</p>}
+          <VehicleVisitNotes source="claim" sourceId={id} compact />
         </div>}
       </Card>
 

@@ -59,9 +59,9 @@ function intakeResult(name = "Actual Deliverer", idNumber = "00123AB", revision 
 function freezeIntake(result: VehiclePortalIntakeSignature, signature = ink) {
   Object.assign(portal.entries[0], { revision: result.revision, signed: true, has_frozen_document: true, legacy_signature: false, signer_name: result.signer_name, signer_id_number: result.signer_id_number, delivered_by: { full_name: result.signer_name, id_number: result.signer_id_number }, signature_id: result.signature_id, receipt_id: result.receipt_id, receipt_number: result.receipt_number, signed_at: "2026-11-16T07:00:00Z", signature_data_url: signature });
 }
-function renderStaff() {
+function renderStaff(ownershipMismatch = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(<QueryClientProvider client={client}><VehicleCustomerPortalPanel entryId="entry" customerPhone="000000000" /></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><VehicleCustomerPortalPanel entryId="entry" customerPhone="000000000" ownershipMismatch={ownershipMismatch} /></QueryClientProvider>);
 }
 
 describe("protected vehicle portal UI", () => {
@@ -434,10 +434,64 @@ describe("staff portal lifecycle controls", () => {
   it("reads without automatically preparing a token or sending messages", async () => {
     staff = null; renderStaff(); await screen.findByRole("button", { name: "Prepare customer link" });
     expect(api.ensure).not.toHaveBeenCalled(); expect(api.send).not.toHaveBeenCalled();
-    api.ensure.mockImplementation(async () => { staff = { token: "created", enabled: true, expires_at: null }; });
+    api.ensure.mockImplementation(async () => {
+      staff = { token: "created", enabled: true, expires_at: null };
+      return staff;
+    });
     fireEvent.click(screen.getByRole("button", { name: "Prepare customer link" }));
     await screen.findByRole("textbox", { name: "Customer portal link" }); expect(api.ensure).toHaveBeenCalledWith("entry");
     expect(api.context.mock.calls.length).toBeGreaterThanOrEqual(2); expect(api.send).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["en", /registered owner/i, "Prepare customer link"],
+    ["ar", /المالك المسج[ّ]?ل/, "تجهيز رابط العميل"],
+  ] as const)("explains an ownership mismatch in %s without preparing or sharing a link", async (language, message, prepareLabel) => {
+    api.language = language;
+    staff = null;
+    renderStaff(true);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    const prepare = await screen.findByRole("button", { name: prepareLabel });
+    expect(prepare).toBeDisabled();
+    fireEvent.click(prepare);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(api.ensure).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+  it("blocks copying a previously prepared link when the visit no longer matches the owner", async () => {
+    renderStaff(true);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/registered owner/i);
+    expect(await screen.findByRole("button", { name: "Approve final delivery for customer" })).toBeDisabled();
+    expect(screen.queryByRole("textbox", { name: "Customer portal link" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    expect(api.context).toHaveBeenCalledTimes(1);
+    expect(api.ensure).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+    expect(api.success).not.toHaveBeenCalled();
+  });
+  it("does not confirm creation if the new token disagrees with the saved context", async () => {
+    staff = null;
+    renderStaff();
+    const prepare = await screen.findByRole("button", { name: "Prepare customer link" });
+    api.ensure.mockImplementation(async () => {
+      staff = { token: "different-saved-token", enabled: true, expires_at: null };
+      return { ...staff, token: "newly-returned-token" };
+    });
+    fireEvent.click(prepare);
+    await waitFor(() => expect(api.failure).toHaveBeenCalled());
+    expect(api.ensure).toHaveBeenCalledOnce();
+    expect(api.context).toHaveBeenCalledTimes(2);
+    expect(api.success).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+  it("does not show a successful preparation if the write returns no usable token", async () => {
+    staff = null;
+    renderStaff();
+    const prepare = await screen.findByRole("button", { name: "Prepare customer link" });
+    api.ensure.mockResolvedValue({ token: "", enabled: true, expires_at: null });
+    fireEvent.click(prepare);
+    await waitFor(() => expect(api.failure).toHaveBeenCalled());
+    expect(api.success).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", { name: "Customer portal link" })).toBeNull();
   });
   it("shows manager controls only to managers and does not expose them to supervisors", async () => {
     api.role = "supervisor"; renderStaff(); await screen.findByRole("textbox", { name: "Customer portal link" });

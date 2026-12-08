@@ -9,6 +9,7 @@ vi.mock("@/lib/numberingSettings", () => ({ resolveSeriesByPrefix: () => ({ star
 
 import {
   fetchCashSalesPaymentsPage,
+  fetchNextNonInvoiceNumber,
   fetchSalesDocumentExport,
   fetchSalesDocumentPage,
   fetchSalesFinancialSummary,
@@ -18,6 +19,15 @@ const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf
 
 describe("sales read architecture", () => {
   beforeEach(() => rpc.mockReset());
+
+  it("uses the authorized quote number preview RPC without reserving a number", async () => {
+    rpc.mockResolvedValue({ data: "QT-2026-00010", error: null });
+    await expect(fetchNextNonInvoiceNumber("tenant-a", "quote")).resolves.toBe("QT-2026-00010");
+    expect(rpc).toHaveBeenCalledExactlyOnceWith("peek_next_sales_quote_number");
+
+    rpc.mockResolvedValue({ data: "", error: null });
+    await expect(fetchNextNonInvoiceNumber("tenant-a", "quote")).rejects.toThrow("SALES_QUOTE_NUMBER_UNAVAILABLE");
+  });
 
   it("requests only the selected document page and maps authoritative payment summary", async () => {
     rpc.mockResolvedValue({ data: { totalCount: 57, items: [{

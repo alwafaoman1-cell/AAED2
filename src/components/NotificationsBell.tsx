@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bell, CheckCheck, Trash2, AlertTriangle, Volume2, VolumeX, Info, AlertOctagon, CheckCircle2, XCircle, X } from "lucide-react";
+import { Bell, CheckCheck, Trash2, AlertTriangle, Volume2, VolumeX, Info, AlertOctagon, CheckCircle2, ClockAlert, XCircle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -7,6 +7,9 @@ import { useNavigate } from "react-router-dom";
 import { notificationsStore, getEntityRoute, type NotificationItem } from "@/lib/notificationsStore";
 import { getActionLabel, getEntityLabel } from "@/lib/auditLogStore";
 import { useOverdueInsuranceAlerts } from "@/hooks/useOverdueInsuranceAlerts";
+import { APPROVAL_IDLE_SUPERVISOR_PATH, canViewApprovalIdleVehicles, useApprovalIdleVehicles } from "@/hooks/useApprovalIdleVehicles";
+import { ApprovalIdleToast } from "@/components/ApprovalIdleVehicleAlert";
+import { useAuth } from "@/contexts/AuthContext";
 import { notificationSound } from "@/lib/notificationSound";
 import { adminNotificationsStore, type AdminNotification } from "@/lib/adminNotificationsStore";
 import { toast } from "sonner";
@@ -35,10 +38,14 @@ function timeAgo(iso: string): string {
 export default function NotificationsBell() {
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
+  const { profile } = useAuth();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [tick, setTick] = useState(0);
+  const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("activity");
   const overdue = useOverdueInsuranceAlerts();
+  const showApprovalIdle = Boolean(profile?.tenant_id && profile?.user_id && canViewApprovalIdleVehicles(profile.role));
+  const approvalIdle = useApprovalIdleVehicles();
   const [soundOn, setSoundOn] = useState(notificationSound.enabled());
   useEffect(() => { const u = notificationSound.subscribe(() => setSoundOn(notificationSound.enabled())); return () => { u(); }; }, []);
 
@@ -74,7 +81,13 @@ export default function NotificationsBell() {
   const overdueState = overdue.isError ? "loadError" : overdue.isFetching ? "loading" : overdueKnown ? null : "unknown";
   const overdueStateLabel = overdueState ? t(`overdueInsuranceAlerts.${overdueState}`) : undefined;
   const hasOverdueRows = !!overdue.data?.length;
-  const totalCount = overdueCount === null ? null : unread + overdueCount + adminUnread;
+  const approvalIdleCount = showApprovalIdle && approvalIdle.isSuccess && approvalIdle.fetchStatus !== "paused"
+    ? approvalIdle.data.total : undefined;
+  const hasIdleVehicles = Boolean(approvalIdleCount);
+  const approvalIdleLoadFailed = showApprovalIdle && approvalIdle.isError;
+  const totalCount = overdueCount === null && !hasIdleVehicles
+    ? null
+    : unread + (overdueCount ?? 0) + adminUnread + (approvalIdleCount ?? 0);
 
   const handleClick = (n: NotificationItem) => {
     notificationsStore.markRead(n.id);
@@ -83,23 +96,25 @@ export default function NotificationsBell() {
   };
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
+      <ApprovalIdleToast count={approvalIdle.fetchStatus === "idle" ? approvalIdleCount : undefined} />
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative" aria-label="الإشعارات">
+        <Button variant="ghost" size="icon" className="relative" aria-label={t("common.notifications")}>
           <Bell size={18} />
-          {(totalCount === null || totalCount > 0) && (
+          {(totalCount === null || totalCount > 0 || approvalIdleLoadFailed) && (
             <span title={overdueStateLabel} aria-label={overdueStateLabel} className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold flex items-center justify-center">
-              {totalCount === null ? (overdue.isError ? "!" : "…") : totalCount > 99 ? "99+" : totalCount}
+              {totalCount && totalCount > 0 ? (totalCount > 99 ? "99+" : totalCount)
+                : overdue.isError || approvalIdleLoadFailed ? "!" : "…"}
             </span>
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-96 p-0" dir={i18n.dir()}>
+      <PopoverContent align="end" className="w-96 max-w-[calc(100vw-2rem)] p-0" dir={i18n.dir()}>
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <div className="p-3 border-b border-border bg-secondary/30 flex items-center justify-between">
             <div className="font-semibold text-sm flex items-center gap-2">
               <Bell size={16} />
-              الإشعارات
+              {t("common.notifications")}
               <Button
                 variant="ghost"
                 size="icon"
@@ -132,8 +147,8 @@ export default function NotificationsBell() {
                 )}
               </TabsTrigger>
               <TabsTrigger value="alerts" className="text-xs px-2 py-1 relative">
-                تنبيهات
-                {(hasOverdueRows || overdueState !== null) && (
+                {i18n.dir() === "rtl" ? "تنبيهات" : "Alerts"}
+                {(hasOverdueRows || overdueState !== null || hasIdleVehicles || approvalIdleLoadFailed) && (
                   <span title={overdueStateLabel} className="absolute -top-1 -left-1 w-2 h-2 rounded-full bg-destructive" />
                 )}
               </TabsTrigger>
@@ -243,6 +258,31 @@ export default function NotificationsBell() {
 
           <TabsContent value="alerts" className="mt-0">
             <div className="max-h-[380px] overflow-y-auto">
+              {hasIdleVehicles && (
+                <button type="button" className="flex w-full items-start gap-3 border-b border-border bg-warning/10 p-3 text-start hover:bg-warning/15"
+                  onClick={() => {
+                    setOpen(false);
+                    navigate(APPROVAL_IDLE_SUPERVISOR_PATH);
+                  }}>
+                  <ClockAlert className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold">{t("approvalIdleVehicles.title")}</div>
+                    <div className="text-xs text-muted-foreground">{t("approvalIdleVehicles.matching", { count: approvalIdleCount })}</div>
+                    <div className="text-xs font-semibold text-primary">{t("approvalIdleVehicles.open")}</div>
+                  </div>
+                </button>
+              )}
+              {approvalIdleLoadFailed && (
+                <div role="alert" className="border-b border-border p-3 text-start text-sm">
+                  <p>{t("approvalIdleVehicles.failure")}</p>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => { void approvalIdle.refetch(); }}>
+                    {t("approvalIdleVehicles.retry")}
+                  </Button>
+                </div>
+              )}
+              {showApprovalIdle && approvalIdle.isPending && approvalIdle.fetchStatus === "fetching" && (
+                <p role="status" className="border-b border-border p-3 text-start text-xs text-muted-foreground">{t("approvalIdleVehicles.loading")}</p>
+              )}
               {overdueStateLabel && (
                 <div role={overdue.isError ? "alert" : "status"} className="p-6 text-center text-sm text-muted-foreground">
                   <p>{overdueStateLabel}</p>

@@ -129,6 +129,30 @@ describe("bounded cloud paging contract", () => {
     mocks.rpc.mockResolvedValue({ data: response([delivered]), error: null });
     await expect(listVehicleVisitCenterPage({ tab: "overdue" })).rejects.toThrow("VEHICLE_CENTER_PROJECTION_MISMATCH");
   });
+  it("checks the full approved-idle total even when only one authorized item is requested", async () => {
+    const approved = raw(base, false, {
+      entry_id: base.id, tenant_id: base.tenant_id, vehicle_id: base.vehicle_id, stage: "approved",
+    });
+    const result = { ...response([approved], 27), pageSize: 1 };
+    result.tabs.in_workshop = 21;
+    result.tabs.with_customer = 6;
+    result.stages.approved = 27;
+    mocks.rpc.mockResolvedValue({ data: result, error: null });
+
+    const page = await listVehicleVisitCenterPage({ tab: "approval_idle", pageSize: 1 });
+    expect(page.total).toBe(27);
+    expect(page.items).toHaveLength(1);
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("vehicle_visit_center_page_v3", {
+      p_tenant_id: base.tenant_id, p_tab: "approval_idle", p_page: 1, p_page_size: 1, p_filters: {},
+    });
+  });
+  it("rejects a visit already in progress in the approved-idle response", async () => {
+    const started = raw(base, false, {
+      entry_id: base.id, tenant_id: base.tenant_id, vehicle_id: base.vehicle_id, stage: "in_progress",
+    });
+    mocks.rpc.mockResolvedValue({ data: response([started]), error: null });
+    await expect(listVehicleVisitCenterPage({ tab: "approval_idle" })).rejects.toThrow("VEHICLE_CENTER_PROJECTION_MISMATCH");
+  });
   it.each(["entry", "workflow", "claim", "work_order", "vehicle", "customer"])("rejects a wrong-tenant %s payload", async (field) => {
     const row = raw();
     if (field === "entry") row.entry = { ...base, tenant_id: "other" };

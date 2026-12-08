@@ -108,14 +108,28 @@ describe("claim engineer attachment packet metadata", () => {
     const packet = await f.run(); expect(packet.attachments.some(item => item.id === `media:${id(251)}`)).toBe(false);
     expect(packet.generatedDocuments.find(item => item.id === `claim-estimate:${CLAIM}`)).toMatchObject({ kind: "repair_estimate", defaultSelected: true, data: { lumpSumAmount: 42 } });
   });
-  it("grounds status in exact-visit saved inspection flags and never returns report images or invents findings", async () => {
+  it("offers the exact-visit saved inspection, preserves findings and rejects unsafe photo sources", async () => {
     const f = fixture(); f.tables.insurance_claims[0].inspection_id = id(550); f.tables.insurance_claims[0].repair_stage = "waiting_parts"; f.tables.insurance_claims[0].status = "pending";
     f.tables.vehicle_entries[0].vehicle_location = "داخل الورشة"; f.tables.vehicle_entries[0].vehicle_condition = { running_status: "not_running", visible_damage: "Saved front impact" };
-    f.tables.inspections = [{ id: id(550), tenant_id: TENANT, inspection_kind: "insurance", inspection_code: "DR-00065", details: { vehicleEntryId: ENTRY, claimId: CLAIM, insuranceInspectionReport: { reportNo: "DR-00065", photos: ["data:image/jpeg;base64,DO_NOT_RETURN_PRIVATE_REPORT_PHOTOS"], annotatedImages: ["SECRET_ANNOTATED_IMAGE"], remarks: "Saved inspection note", sections: [{ items: [{ en: "Front bumper", ar: "الصدام الأمامي", repair: true, comment: "Recorded crack" }] }] } } }];
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/argoGQAAAAASUVORK5CYII=";
+    const report = { reportNo: "DR-00065", photos: [png, "data:image/jpeg;base64,DO_NOT_RETURN_PRIVATE_REPORT_PHOTOS", "https://example.test/untrusted"], annotatedImages: ["SECRET_ANNOTATED_IMAGE"], remarks: "Saved inspection note",
+      sections: [{ titleEn: "Front", titleAr: "الأمام", items: [{ en: "Front bumper", ar: "الصدام الأمامي", repair: true, comment: "Recorded crack" }] }], privateToken: "DO_NOT_RETURN_EXTRA_FIELDS" };
+    f.tables.inspections = [{ id: id(550), tenant_id: TENANT, inspection_kind: "insurance", inspection_code: "DR-00065", details: { vehicleEntryId: ENTRY, claimId: CLAIM, insuranceInspectionReport: report } }];
+    const tablesBefore = JSON.stringify(f.tables);
     const packet = await f.run(); expect(packet.statusSummary).toEqual(expect.arrayContaining([{ key: "running_status", label: "Vehicle running condition", value: "Vehicle does not run", source: "vehicle_entry" }, { key: "inspection_findings", label: "Recorded inspection findings", value: "Front bumper: Repair - Recorded crack", source: "inspection" }]));
+    const inspection = packet.generatedDocuments.find(document => document.kind === "inspection_report");
+    expect(inspection).toMatchObject({ sourceId: id(550), renderer: "inspection_report", defaultSelected: true,
+      fileName: "Inspection-DR-00065.pdf", data: { reportNo: report.reportNo, photos: [png], remarks: report.remarks, sections: report.sections } });
+    expect((await f.run({ templateId: "invoice_submission" })).generatedDocuments.find(document => document.kind === "inspection_report")?.defaultSelected).toBe(false);
     expect(JSON.stringify(packet)).not.toContain("DO_NOT_RETURN"); expect(JSON.stringify(packet)).not.toContain("SECRET_ANNOTATED");
+    expect(JSON.stringify(packet)).not.toContain("example.test/untrusted"); expect(JSON.stringify(f.tables)).toBe(tablesBefore);
+    expect(packet.warnings).toContain("claim_email_inspection_report_external_photos");
+    report.sections[0].items[0].comment = "Updated recorded crack";
+    expect((await f.run()).generatedDocuments.find(document => document.kind === "inspection_report")?.sourceHash).not.toBe(inspection?.sourceHash);
     f.tables.inspections[0].details.vehicleEntryId = id(99); const other = await f.run(); expect(other.statusSummary.find(field => field.key === "inspection_findings")?.value).toBe("No findings recorded for this visit");
     expect(other.statusSummary.find(field => field.key === "inspection_reference")?.value).toBe("Not recorded");
+    expect(other.generatedDocuments.some(document => document.kind === "inspection_report")).toBe(false);
+    expect(other.warnings).not.toContain("claim_email_inspection_report_external_photos");
   });
   it("uses the saved selected engineer and exact subject, retaining original filename, MIME and hash without source writes or URLs", async () => {
     const f = fixture(), before = JSON.stringify(f.tables);

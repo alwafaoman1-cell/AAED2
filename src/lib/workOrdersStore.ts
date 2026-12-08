@@ -88,6 +88,8 @@ export interface WorkOrder {
   archivedAt?: string;
   deletedAt?: string;
   vehiclePresenceStatus?: string;
+  /** Saved workshop bay for read-only operational documents. */
+  readonly vehicleLocationBay?: string;
   temporaryInspectionReleaseId?: string;
   customer: string;
   phone: string;
@@ -745,6 +747,7 @@ function mapCloudRow(
     archivedAt: r.archived_at || undefined,
     deletedAt: r.deleted_at || undefined,
     vehiclePresenceStatus: r.vehicle_presence_status || undefined,
+    vehicleLocationBay: r.vehicle_location_bay || undefined,
     temporaryInspectionReleaseId: r.temporary_inspection_release_id || undefined,
     customer: c?.name || "",
     phone: c?.phone || "",

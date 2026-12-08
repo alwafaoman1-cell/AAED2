@@ -20,3 +20,8 @@ export function isDocumentEngineEnabled(): boolean {
 export function isDocumentWorkerEnabled(): boolean {
   return isDocumentEngineEnabled() && import.meta.env.VITE_DOCUMENT_WORKER_ENABLED === "true";
 }
+
+/** Enable the optional wakeup only where the private dispatch service is linked. */
+export function isDocumentWorkerDispatchEnabled(): boolean {
+  return isDocumentWorkerEnabled() && import.meta.env.VITE_DOCUMENT_WORKER_ON_DEMAND_ENABLED === "true";
+}

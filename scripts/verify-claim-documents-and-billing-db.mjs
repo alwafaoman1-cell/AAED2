@@ -27,12 +27,19 @@ async function seedClaim(n, { scope = tenant, status = "approved", delivered = t
   [id(n), scope, id(102), id(103), status, delivered ? "2026-11-03" : null, lpo, amount, payer, number]);
 }
 
-async function insertInvoice(n, amount, { claims = [], scope = tenant, company = payer, number = id(n), requestKey = null } = {}) {
+async function insertInvoice(n, { subtotal, vat, total }, { claims = [], scope = tenant, company = payer, number = id(n), requestKey = null } = {}) {
   return one(`insert into public.insurance_invoices
-    (tenant_id, claim_id, covered_claim_ids, insurance_company_id, insurance_company_name, total, invoice_number, idempotency_key)
-    values ($1,$2,$3,$4,'Test Insurer',$5,$6,$7) returning *`,
-  [scope, id(n), claims.map(id), company, amount, number, requestKey]);
+    (tenant_id, claim_id, covered_claim_ids, insurance_company_id, insurance_company_name, subtotal, vat, total, invoice_number, idempotency_key)
+    values ($1,$2,$3,$4,'Test Insurer',$5,$6,$7,$8,$9) returning *`,
+  [scope, id(n), claims.map(id), company, subtotal, vat, total, number, requestKey]);
 }
+
+const standardAmounts = { subtotal: 105, vat: 5.25, total: 110.25 };
+const standardGroupAmounts = { subtotal: 210, vat: 10.5, total: 220.5 };
+const readEvidence = async (n) => (await one("select public.get_claim_insurance_billing_evidence($1) as result", [id(n)])).result;
+const assertInvoiceAmounts = (invoice, { subtotal, vat, total }) => {
+  assert.deepEqual([Number(invoice.subtotal), Number(invoice.vat), Number(invoice.total)], [subtotal, vat, total]);
+};
 
 try {
   await db.exec(`
@@ -99,6 +106,9 @@ try {
   await seedClaim(23);
   await seedClaim(24);
   await seedClaim(25);
+  await seedClaim(26);
+  await seedClaim(27, { amount: 100.010 });
+  await seedClaim(28, { amount: 200.010 });
   await db.exec(`insert into public.claim_audit_logs (tenant_id, claim_id, category, details) values
     ('${tenant}', '${id(10)}', 'claim_estimate', '{"estimate_number":"ALW-26-00149"}');
     insert into public.vehicle_media (tenant_id, claim_id, media_type, category, storage_path)
@@ -108,6 +118,7 @@ try {
     insert into public.insurance_invoices(tenant_id, claim_id, insurance_company_id, insurance_company_name, total, invoice_number, idempotency_key)
       values ('${tenant}', '${id(24)}', '${payer}', 'Test Insurer', 210, 'HISTORIC-GROUP', 'group:old:${id(24)},${id(25)}');
     update public.insurance_claims set notes = '[LPO:LEGACY-7] [LPO_AMOUNT:157.500]' where id = '${id(19)}';
+    update public.insurance_claims set notes = '[LPO_AMOUNT:157.500]', lpo_amount = 130.011 where id = '${id(26)}';
     update public.insurance_claims set insurance_company_id = '${id(700)}' where id = '${id(23)}';
   `);
 
@@ -120,6 +131,19 @@ try {
       for each row execute function public.recalc_invoice_on_claim_payment();
     create trigger protect_invoice_payment before update of paid_amount, settlement_discount_amount, status, total, claim_id
       on public.insurance_invoices for each row execute function public.protect_insurance_invoice_payment_ssot();`);
+
+  await verify("old invoice guard rejects the correct VAT-exclusive approval and tax-inclusive total", async () => {
+    assert.equal((await readEvidence(10)).amount, 105);
+    await assert.rejects(insertInvoice(10, standardAmounts), /AMOUNT_MISMATCH/);
+    assert.equal((await one("select count(*)::int count from public.insurance_invoices where claim_id = $1", [id(10)])).count, 0);
+  });
+  const historicalBefore = await one("select * from public.insurance_invoices where invoice_number = 'HISTORIC-GROUP'");
+  await db.exec(await fs.readFile(new URL("supabase/migrations/20261203130157_align_insurance_invoice_vat_evidence.sql", root), "utf8"));
+  await verify("VAT guard migration leaves the historical invoice and old membership untouched", async () => {
+    const historicalAfter = await one("select * from public.insurance_invoices where invoice_number = 'HISTORIC-GROUP'");
+    assert.deepEqual(historicalAfter, historicalBefore);
+    assert.equal((await one("select id from public.get_active_claim_insurance_invoice($1)", [id(25)])).id, historicalBefore.id);
+  });
 
   await verify("historic duplicate display leaves old numbers unchanged", async () => {
     const { result } = await one("select public.get_claim_estimate_number_state($1) result", [id(10)]);
@@ -154,37 +178,75 @@ try {
     }
   });
   await verify("all invoice writes require approval, delivery, LPO and a documented amount", async () => {
-    await assert.rejects(insertInvoice(13, 105), /APPROVAL_REQUIRED/);
-    await assert.rejects(insertInvoice(14, 105), /DELIVERY_REQUIRED/);
-    await assert.rejects(insertInvoice(15, 105), /LPO_REQUIRED/);
-    await assert.rejects(insertInvoice(17, 123), /APPROVED_AMOUNT_REQUIRED/);
-    await assert.rejects(insertInvoice(10, 123), /AMOUNT_MISMATCH/);
-    await assert.rejects(insertInvoice(12, 105), /CLAIM_IDENTITY_REQUIRED/);
+    await assert.rejects(insertInvoice(13, standardAmounts), /APPROVAL_REQUIRED/);
+    await assert.rejects(insertInvoice(14, standardAmounts), /DELIVERY_REQUIRED/);
+    await assert.rejects(insertInvoice(15, standardAmounts), /LPO_REQUIRED/);
+    await assert.rejects(insertInvoice(17, standardAmounts), /APPROVED_AMOUNT_REQUIRED/);
+    await assert.rejects(insertInvoice(10, { ...standardAmounts, total: 123 }), /AMOUNT_MISMATCH/);
+    await assert.rejects(insertInvoice(12, standardAmounts), /CLAIM_IDENTITY_REQUIRED/);
   });
   await verify("uploaded LPO and legacy documented LPO are valid distinct evidence", async () => {
-    await assert.rejects(db.query("select public.get_claim_insurance_billing_evidence($1)", [id(15)]), /LPO_REQUIRED/);
-    const documentOnly = await insertInvoice(16, 105);
+    await assert.rejects(readEvidence(15), /LPO_REQUIRED/);
+    const documentOnly = await insertInvoice(16, standardAmounts);
+    assertInvoiceAmounts(documentOnly, standardAmounts);
     assert.equal(documentOnly.lpo_number, null);
     const snapshot = await one("select * from app_private.insurance_invoice_claim_evidence where invoice_id = $1", [documentOnly.id]);
     assert.equal(snapshot.lpo_evidence, `${tenant}/lpo.pdf`);
-    const legacy = await insertInvoice(19, 157.5);
+    const legacyEvidence = await readEvidence(19);
+    const legacyAmounts = { subtotal: 157.5, vat: 7.875, total: 165.375 };
+    assert.deepEqual(legacyEvidence, { ...legacyAmounts, amount: 157.5, lpo_number: "LEGACY-7", delivery_at: legacyEvidence.delivery_at });
+    const legacy = await insertInvoice(19, legacyAmounts);
+    assertInvoiceAmounts(legacy, legacyAmounts);
     assert.equal(legacy.lpo_number, "LEGACY-7");
+  });
+  await verify("invoice accepts exactly the returned subtotal, tax and total", async () => {
+    const evidence = await readEvidence(10);
+    assert.deepEqual(evidence, { ...standardAmounts, amount: 105, lpo_number: "LPO-1", delivery_at: evidence.delivery_at });
+    assert.ok(evidence.delivery_at);
+    await assert.rejects(insertInvoice(10, { ...evidence, subtotal: 104.999 }), /AMOUNT_MISMATCH/);
+    await assert.rejects(insertInvoice(10, { ...evidence, vat: 5.249 }), /AMOUNT_MISMATCH/);
+    await assert.rejects(insertInvoice(10, { ...evidence, total: 105 }), /AMOUNT_MISMATCH/);
+    const invoice = await insertInvoice(10, evidence);
+    assertInvoiceAmounts(invoice, standardAmounts);
+    const snapshot = await one("select approved_total from app_private.insurance_invoice_claim_evidence where invoice_id = $1", [invoice.id]);
+    assert.equal(Number(snapshot.approved_total), 105);
+  });
+  await verify("typed LPO takes precedence, preserves the third decimal and rejects stale pricing", async () => {
+    const stale = await readEvidence(26);
+    const typedAmounts = { subtotal: 130.011, vat: 6.501, total: 136.512 };
+    assert.deepEqual(stale, { ...typedAmounts, amount: 130.011, lpo_number: "LPO-1", delivery_at: stale.delivery_at });
+    await db.query("update public.insurance_claims set lpo_amount = 130.012 where id = $1", [id(26)]);
+    await assert.rejects(insertInvoice(26, stale), /AMOUNT_MISMATCH/);
+    const fresh = await readEvidence(26);
+    const freshAmounts = { subtotal: 130.012, vat: 6.501, total: 136.513 };
+    assert.deepEqual(fresh, { ...freshAmounts, amount: 130.012, lpo_number: "LPO-1", delivery_at: stale.delivery_at });
+    assertInvoiceAmounts(await insertInvoice(26, fresh), freshAmounts);
+  });
+  await verify("group totals include per-claim tax rounding at a half baisa", async () => {
+    const group = { claims: [27, 28] };
+    const first = await readEvidence(27);
+    const second = await readEvidence(28);
+    assert.deepEqual([first.vat, second.vat], [5.001, 10.001]);
+    await assert.rejects(insertInvoice(27, { subtotal: 300.02, vat: 15.001, total: 315.021 }, group), /AMOUNT_MISMATCH/);
+    const amounts = { subtotal: 300.02, vat: 15.002, total: 315.022 };
+    assertInvoiceAmounts(await insertInvoice(27, amounts, group), amounts);
   });
   let grouped;
   await verify("every grouped claim is validated before sharing one active invoice", async () => {
-    await assert.rejects(insertInvoice(20, 210, { claims: [20, 23] }), /COMPANY_MISMATCH/);
-    await assert.rejects(insertInvoice(20, 210, { claims: [20, 15] }), /LPO_REQUIRED/);
-    await assert.rejects(insertInvoice(20, 105, { requestKey: `group:${payer}:${id(20)},${id(22)}` }), /GROUP_KEY_MISMATCH/);
-    await assert.rejects(insertInvoice(20, 210, {
+    await assert.rejects(insertInvoice(20, standardGroupAmounts, { claims: [20, 23] }), /COMPANY_MISMATCH/);
+    await assert.rejects(insertInvoice(20, standardGroupAmounts, { claims: [20, 15] }), /LPO_REQUIRED/);
+    await assert.rejects(insertInvoice(20, standardAmounts, { requestKey: `group:${payer}:${id(20)},${id(22)}` }), /GROUP_KEY_MISMATCH/);
+    await assert.rejects(insertInvoice(20, standardGroupAmounts, {
       claims: [20, 21], requestKey: `group:${payer}:${id(20)},${id(22)}`,
     }), /GROUP_KEY_MISMATCH/);
-    grouped = await insertInvoice(20, 210, {
+    grouped = await insertInvoice(20, standardGroupAmounts, {
       claims: [21, 20, 21], requestKey: `group:${payer}:${id(20)},${id(21)}`,
     });
+    assertInvoiceAmounts(grouped, standardGroupAmounts);
     assert.deepEqual(grouped.covered_claim_ids, [id(20), id(21)]);
     assert.equal((await query("select claim_id from app_private.insurance_invoice_claim_evidence where invoice_id = $1", [grouped.id])).length, 2);
     assert.equal((await one("select id from public.get_active_claim_insurance_invoice($1)", [id(21)])).id, grouped.id);
-    await assert.rejects(insertInvoice(21, 105), /ALREADY_EXISTS/);
+    await assert.rejects(insertInvoice(21, standardAmounts), /ALREADY_EXISTS/);
     await assert.rejects(db.query("update public.insurance_invoices set covered_claim_ids = array[$1::uuid] where id = $2", [id(20), grouped.id]), /CLAIMS_IMMUTABLE/);
     assert.equal((await one("select count(*)::int count from public.insurance_invoices where claim_id = $1", [id(20)])).count, 1);
   });
@@ -197,7 +259,7 @@ try {
     await assert.rejects(db.query("update public.insurance_invoices set idempotency_key='group:forged:membership' where id=$1", [grouped.id]), /CLAIMS_IMMUTABLE/);
     const saved = await one("update public.insurance_invoices set notes='Reviewed', total=total where id=$1 returning notes,total", [grouped.id]);
     assert.equal(saved.notes,"Reviewed");
-    assert.equal(Number(saved.total),210);
+    assert.equal(Number(saved.total), standardGroupAmounts.total);
     const legacy = await one("select id from public.get_active_claim_insurance_invoice($1)", [id(25)]);
     await db.query("update public.insurance_invoices set lpo_number='LEGACY-CORRECTION' where id=$1", [legacy.id]);
     assert.equal((await one("select lpo_number from public.insurance_invoices where id=$1", [legacy.id])).lpo_number,"LEGACY-CORRECTION");
@@ -207,14 +269,14 @@ try {
     const { paid_amount, status } = await one("select paid_amount,status from public.insurance_invoices where id = $1", [grouped.id]);
     assert.equal(Number(paid_amount), 50);
     assert.equal(status, "partial");
-    await assert.rejects(db.query(`select public.create_insurance_payment_with_settlement($1, 170, 'bank_transfer', '2026-11-10', $2)`, [id(20), grouped.id]), /PAYMENT_EXCEEDS_REMAINING/);
-    await db.query(`select public.create_insurance_payment_with_settlement($1, 160, 'bank_transfer', '2026-11-10', $2)`, [id(20), grouped.id]);
+    await assert.rejects(db.query(`select public.create_insurance_payment_with_settlement($1, 171, 'bank_transfer', '2026-11-10', $2)`, [id(20), grouped.id]), /PAYMENT_EXCEEDS_REMAINING/);
+    await db.query(`select public.create_insurance_payment_with_settlement($1, 170.5, 'bank_transfer', '2026-11-10', $2)`, [id(20), grouped.id]);
     assert.equal((await one("select status from public.insurance_invoices where id = $1", [grouped.id])).status, "paid");
     assert.equal((await one("select status from public.insurance_claims where id = $1", [id(21)])).status, "approved");
   });
   await verify("cancelled group releases its membership and cannot be reactivated over replacement", async () => {
     await db.query("update public.insurance_invoices set status = 'cancelled' where id = $1", [grouped.id]);
-    const replacement = await insertInvoice(21, 105, { number: "REPLACEMENT" });
+    const replacement = await insertInvoice(21, standardAmounts, { number: "REPLACEMENT" });
     assert.equal((await one("select id from public.get_active_claim_insurance_invoice($1)", [id(21)])).id, replacement.id);
     await assert.rejects(db.query("update public.insurance_invoices set status = 'issued' where id = $1", [grouped.id]), /REACTIVATION_REQUIRES_REVIEW/);
   });

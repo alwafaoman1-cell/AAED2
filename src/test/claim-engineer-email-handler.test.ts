@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { createUnifiedMessageHandler } from "../../supabase/functions/unified-message-send/handler.ts";
-import { buildClaimEmailMime, CLAIM_EMAIL_REQUEST_BYTES, CLAIM_EMAIL_TECHNICAL_PDF_BYTES, decodeTechnicalPdf, readBoundedMessageJson, sha256Hex } from "../../supabase/functions/unified-message-send/gmailAttachments.ts";
+import { buildClaimEmailMime, CLAIM_EMAIL_GENERATED_TOTAL_BYTES, CLAIM_EMAIL_REQUEST_BYTES, CLAIM_EMAIL_TECHNICAL_PDF_BYTES, decodeTechnicalPdf, readBoundedMessageJson, sha256Hex } from "../../supabase/functions/unified-message-send/gmailAttachments.ts";
 
 const TENANT = "11111111-1111-4111-8111-111111111111", USER = "22222222-2222-4222-8222-222222222222";
 const CLAIM = "33333333-3333-4333-8333-333333333333", ENTRY = "44444444-4444-4444-8444-444444444444";
@@ -9,6 +9,11 @@ const PDF = new TextEncoder().encode("%PDF-1.7\nOriginal claim document\n%%EOF")
 const PHOTO = new Uint8Array([255, 216, 255, 0, 128, 42, 255, 217]);
 const TECH = new TextEncoder().encode("%PDF-1.7\nSigned declaration\n%%EOF");
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+const sendWithTemporary = "send_claim_engineer_email_with_temporary_attachments";
+
+async function uploadedAttachment(fileName: string, mimeType: string, bytes: Uint8Array) {
+  return { fileName, mimeType, base64: b64(bytes), sha256: await sha256Hex(bytes) };
+}
 
 async function fixture() {
   const packet = { claimId: CLAIM, entryId: ENTRY, entryNumber: "ENT-TEST-01", subject: "C/004/15/26/2510/00103 HONDA ACCORD 61905/M", recipient: { id: "engineer-1", name: "Test Engineer", email: "engineer@example.invalid" }, contextHash: "a".repeat(64), attachments: [
@@ -176,6 +181,7 @@ describe("claim engineer Gmail packet", () => {
   it("prepares safely without downloads, tokens, logs or exposing credential fields", async () => {
     const f = await fixture(); const result = await f.send({ action: "prepare_claim_engineer_email" });
     expect(result.body.ok).toBe(true); expect(result.body.packet.gmail).toEqual({ enabled: true, configured: true, fromEmail: "workshop@example.invalid" });
+    expect(result.body.packet.supportsTemporaryAttachments).toBe(true);
     expect(result.body.packet.body).toContain(f.packet.subject); expect(result.body.packet.body).not.toMatch(/[\u0600-\u06ff]/);
     expect(JSON.stringify(result.body)).not.toContain("test-secret"); expect(JSON.stringify(result.body)).not.toContain("test-refresh");
     expect(f.state.requests).toHaveLength(0); expect(f.state.downloaded).toHaveLength(0); expect(f.state.logs.size).toBe(0);
@@ -183,6 +189,14 @@ describe("claim engineer Gmail packet", () => {
   it("sends ONE email with each exact original and technical PDF as separate named MIME parts", async () => {
     const f = await fixture(); const result = await f.send({ recipient_email: "attacker@example.invalid", subject: "untrusted subject", attachments: [{ url: "https://untrusted.invalid/file" }] });
     expect(result.body).toMatchObject({ ok: true, status: "sent", providerMessageId: "gmail_test_123" }); expect(result.body.logId).toBeTruthy();
+    const technicalId = "technical:" + f.packet.technicalDeclaration.id;
+    const legacyFingerprint = {
+      tenantId: TENANT, action: "claim_engineer_email", contextHash: f.packet.contextHash, templateId: "inspection_status",
+      recipientMode: "engineer", recipientEmail: f.packet.recipient.email,
+      selectedIds: [...f.defaults.selected_attachment_ids, technicalId].sort(), note: f.defaults.note, language: "en",
+      generatedSources: [{ id: technicalId, sourceHash: f.packet.technicalDeclaration.sourceHash }],
+    };
+    expect(result.body.idempotencyKey).toBe("claim-engineer-email:v2:" + await sha256Hex(JSON.stringify(legacyFingerprint)));
     expect(f.state.mime).toHaveLength(1); const text = new TextDecoder().decode(f.state.mime[0]);
     expect(text).toContain("Subject: " + f.packet.subject + "\r\n"); expect(text).toContain("To: engineer@example.invalid\r\n");
     expect(text).not.toContain("attacker@example.invalid"); expect(text).not.toContain("untrusted.invalid");
@@ -195,6 +209,103 @@ describe("claim engineer Gmail packet", () => {
     const log = [...f.state.logs.values()][0]; expect(log).toMatchObject({ status: "sent", provider: "gmail", provider_message_id: "gmail_test_123", claim_id: CLAIM });
     expect(log.metadata.subject).toBe(f.packet.subject); expect(log.metadata.attachments).toHaveLength(3);
     expect(log.metadata.attachments.every((file: any) => /^[a-f0-9]{64}$/.test(file.sha256))).toBe(true);
+  });
+  it("sends temporary PDF and image bytes with the stored packet without recording the temporary files", async () => {
+    const f = await fixture();
+    const localPdf = await uploadedAttachment("فحص من الجهاز.PDF", "application/pdf", new TextEncoder().encode("%PDF-1.7\nLocal inspection\n%%EOF"));
+    const localImage = await uploadedAttachment("local photo.JPEG", "image/jpeg", PHOTO);
+    const result = await f.send({ action: sendWithTemporary, temporary_attachments: [localPdf, localImage] });
+
+    expect(result.body).toMatchObject({ ok: true, status: "sent" });
+    expect(f.state.mime).toHaveLength(1);
+    expect(f.state.downloaded).toHaveLength(2);
+    expect(attachmentParts(f.state.mime[0]).slice(-2)).toEqual([localPdf, localImage].map(file => ({
+      name: file.fileName, mime: file.mimeType, bytes: Buffer.from(file.base64, "base64"),
+    })));
+    expect(f.state.attachmentRows).toHaveLength(3);
+    const log = [...f.state.logs.values()][0];
+    expect(log.metadata.temporary_attachment_count).toBe(2);
+    expect(log.metadata.attachments).toHaveLength(3);
+    const persisted = JSON.stringify({ log, rows: f.state.attachmentRows, keys: [...f.state.keys.values()] });
+    for (const { fileName, base64 } of [localPdf, localImage]) {
+      expect(persisted).not.toContain(fileName);
+      expect(persisted).not.toContain(base64);
+    }
+    expect(persisted).not.toContain(localPdf.sha256);
+    expect(persisted).not.toContain("temporary:0");
+  });
+  it("supports a temporary-only email and preserves duplicate protection without attachment rows", async () => {
+    const f = await fixture();
+    (f.packet as any).generatedDocuments = [];
+    // An empty insert would trip the same failure as a real attachment insert.
+    f.state.attachmentLogFails = true;
+    const first = await uploadedAttachment("device first.pdf", "application/pdf", PDF);
+    const second = await uploadedAttachment("device second.jpeg", "image/jpeg", PHOTO);
+    const selection = { action: sendWithTemporary, selected_attachment_ids: [], technical_pdf: undefined };
+    const sent = await f.send({ ...selection, temporary_attachments: [first, second] });
+    const retry = await f.send({ ...selection, temporary_attachments: [second, first] });
+    expect(sent.body).toMatchObject({ ok: true, status: "sent" });
+    expect(retry.body).toMatchObject({ ok: true, duplicate: true, logId: sent.body.logId });
+    expect(f.state.mime).toHaveLength(1);
+    expect(f.state.downloaded).toEqual([]);
+    expect(f.state.attachmentRows).toEqual([]);
+    expect([...f.state.logs.values()][0].metadata.attachments).toEqual([]);
+    expect((await f.send({ ...selection, temporary_attachments: [{ ...first, fileName: "updated filename.pdf" }, second] })).body).toMatchObject({ ok: true, status: "sent" });
+    const updatedPdf = await uploadedAttachment(first.fileName, first.mimeType, new TextEncoder().encode("%PDF-1.7\nCorrected text\n%%EOF"));
+    expect((await f.send({ ...selection, temporary_attachments: [updatedPdf, second] })).body).toMatchObject({ ok: true, status: "sent" });
+    expect(f.state.mime).toHaveLength(3);
+  });
+  it("rejects temporary files outside the dedicated send action and requires owner-test confirmation", async () => {
+    const f = await fixture();
+    const temporary_attachments = [await uploadedAttachment("device.pdf", "application/pdf", PDF)];
+    for (const choice of [
+      { temporary_attachments },
+      { action: "prepare_claim_engineer_email", temporary_attachments },
+      { action: sendWithTemporary },
+      { action: sendWithTemporary, temporary_attachments: [] },
+    ]) expect((await f.send(choice)).body.error).toBe("claim_email_temporary_attachment_invalid");
+    f.state.role = "admin";
+    f.state.fromEmail = "alwafa.oman1@gmail.com";
+    expect((await f.send({ action: sendWithTemporary, temporary_attachments, recipient_mode: "owner_test", test_mode: true })).body.error).toBe("claim_email_owner_test_confirmation_required");
+    expect(f.state.requests).toEqual([]);
+    expect(f.state.downloaded).toEqual([]);
+    expect(f.state.keys.size).toBe(0);
+  });
+  it("rejects unsupported formats, deceptive filenames, malformed payloads and changed bytes before Gmail", async () => {
+    const f = await fixture();
+    const file = await uploadedAttachment("device.pdf", "application/pdf", PDF);
+    const invalid = "claim_email_temporary_attachment_invalid";
+    for (const [temporary_attachments, error] of [
+      [[{ ...file, fileName: "hidden.pdf.exe" }], invalid],
+      [[{ ...file, fileName: "wrong.png" }], invalid],
+      [[{ ...file, fileName: "device.pdf\r\nBcc: other@example.invalid" }], "claim_email_invalid_filename"],
+      [[{ ...file, mimeType: "application/zip" }], invalid],
+      [[{ ...file, base64: "XXXX!!==" }], invalid],
+      [[{ ...file, base64: b64(PHOTO), sha256: await sha256Hex(PHOTO) }], invalid],
+      [[{ ...file, sha256: "0".repeat(64) }], invalid],
+      [Array(21).fill(file), invalid],
+      [file, invalid],
+    ]) expect((await f.send({ action: sendWithTemporary, temporary_attachments })).body.error).toBe(error);
+    expect(f.state.requests).toEqual([]);
+    expect(f.state.downloaded).toEqual([]);
+    expect(f.state.keys.size).toBe(0);
+  });
+  it("enforces the combined direct-file budget and includes temporary files in the full email limit", async () => {
+    const f = await fixture();
+    const largestLocalPdf = new Uint8Array(CLAIM_EMAIL_GENERATED_TOTAL_BYTES);
+    largestLocalPdf.set(PDF);
+    const temporary_attachments = [await uploadedAttachment("complete inspection.pdf", "application/pdf", largestLocalPdf)];
+    expect((await f.send({ action: sendWithTemporary, temporary_attachments })).body.error).toBe("claim_email_too_large");
+    expect(f.state.requests).toEqual([]);
+    expect(f.state.downloaded).toEqual([]);
+
+    const smaller = await uploadedAttachment("small inspection.pdf", "application/pdf", PDF);
+    f.packet.attachments[0].byteSize = 12 * 1024 * 1024;
+    f.packet.attachments[1].byteSize = 8 * 1024 * 1024 - TECH.length;
+    expect((await f.send({ action: sendWithTemporary, temporary_attachments: [smaller] })).body.error).toBe("claim_email_too_large");
+    expect(f.state.requests).toEqual([]);
+    expect(f.state.downloaded).toEqual([]);
+    expect(f.state.keys.size).toBe(0);
   });
   it("reserves concurrently and never sends a second copy, including a changed PDF creation timestamp", async () => {
     const f = await fixture(); const results = await Promise.all(Array.from({ length: 8 }, () => f.send()));

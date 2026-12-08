@@ -20,6 +20,14 @@
     "terms": "Payment terms: {{count}} days",
     "openPayments": "Open the full payments dashboard"
   },
+  "approvalIdleVehicles": {
+    "title": "Approved vehicles with no action for 3 days",
+    "matching": "Vehicles waiting for work to start: {{count}}",
+    "open": "Open follow-up list",
+    "loading": "Checking approved vehicles…",
+    "failure": "Could not verify the work follow-up alert. Try again.",
+    "retry": "Try again"
+  },
   "insuranceClaims": {
     "rearThumbnailView": "View the vehicle rear photo: {{vehicle}}",
     "rearThumbnailAction": "View or change the vehicle photo: {{vehicle}}"
@@ -196,8 +204,14 @@
     "pmCard": "Card"
   },
   "common": {
+    "time": "Time",
     "rowsPerPage": "Rows per page",
     "of": "of",
+    "refreshData": "Refresh data",
+    "dataRefreshed": "Data refreshed",
+    "hideAmounts": "Hide amounts",
+    "showAmounts": "Show amounts",
+    "notifications": "Notifications",
     "save": "Save",
     "cancel": "Cancel",
     "delete": "Delete",

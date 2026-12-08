@@ -6,15 +6,8 @@ import { linkDocumentFile, registerDocumentFile } from "@/lib/documentExtraction
 import { DEFAULT_EXTRACTION_POLICY } from "@/lib/documentExtraction/types";
 import { convertImageToWebp } from "@/lib/imageToWebp";
 import { DEFAULT_PERM_ROWS, STORAGE_KEY, rowKey, type Cell, type RbacRole } from "@/lib/rbac";
+import type { VehicleEntryUploadProgress } from "@/lib/vehicleEntryService";
 import { isUuid } from "@/lib/uuid";
-
-interface SupervisorVehiclePhotoProgress {
-  fileIndex: number;
-  fileName: string;
-  totalFiles: number;
-  completedFiles: number;
-  phase: "preparing" | "uploading" | "verifying" | "confirmed" | "error";
-}
 
 const activeUploads = new Set<string>();
 const bucket = "temo-documents";
@@ -79,13 +72,13 @@ export async function saveSupervisorVehiclePhoto(input: {
   entryId: string;
   expectedVehicleId?: string;
   file: File;
-  onProgress?: (progress: SupervisorVehiclePhotoProgress) => void;
+  onProgress?: (progress: VehicleEntryUploadProgress) => void;
 }): Promise<{ id: string }> {
   const { entryId, expectedVehicleId } = input;
   if (!isUuid(entryId) || (expectedVehicleId !== undefined && !isUuid(expectedVehicleId))) throw new Error("SUPERVISOR_PHOTO_INVALID");
   if (activeUploads.has(entryId)) throw new Error("SUPERVISOR_PHOTO_BUSY");
   activeUploads.add(entryId);
-  const progress = (phase: SupervisorVehiclePhotoProgress["phase"]) => input.onProgress?.({
+  const progress = (phase: VehicleEntryUploadProgress["phase"]) => input.onProgress?.({
     fileIndex: 0, totalFiles: 1, fileName: input.file.name, completedFiles: phase === "confirmed" ? 1 : 0, phase,
   });
   try {

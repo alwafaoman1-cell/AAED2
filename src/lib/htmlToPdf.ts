@@ -322,6 +322,9 @@ export async function generatePdfFromHtml(opts: HtmlToPdfOpts): Promise<Blob> {
     const pageEls = Array.from(doc.querySelectorAll<HTMLElement>(".page"));
 
     const pdf = new jsPDF({ unit: "mm", format: "a4", orientation, compress: true });
+    if (doc.documentElement.dataset.pdfPrintScaling === "none") {
+      pdf.viewerPreferences({ PrintScaling: "None" });
+    }
     pdf.setProperties({
       title: metadata?.title ?? fileName,
       author: metadata?.author ?? "Alwafa Pro System",

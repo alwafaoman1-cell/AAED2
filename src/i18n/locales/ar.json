@@ -20,6 +20,14 @@
     "terms": "مدة السداد المتفق عليها: {{count}} يوم",
     "openPayments": "فتح لوحة المدفوعات الكاملة"
   },
+  "approvalIdleVehicles": {
+    "title": "مركبات معتمدة بلا إجراء منذ 3 أيام",
+    "matching": "عدد المركبات المتأخرة في بدء العمل: {{count}}",
+    "open": "فتح قائمة المتابعة",
+    "loading": "جارٍ التحقق من المركبات المعتمدة…",
+    "failure": "تعذّر التحقق من تنبيه بدء العمل. أعد المحاولة.",
+    "retry": "إعادة المحاولة"
+  },
   "insuranceClaims": {
     "rearThumbnailView": "عرض صورة الواجهة الخلفية للمركبة: {{vehicle}}",
     "rearThumbnailAction": "عرض أو تعديل صورة المركبة: {{vehicle}}"
@@ -196,8 +204,14 @@
     "pmCard": "بطاقة"
   },
   "common": {
+    "time": "الوقت",
     "rowsPerPage": "عدد الصفوف",
     "of": "من",
+    "refreshData": "تحديث البيانات",
+    "dataRefreshed": "تم تحديث البيانات",
+    "hideAmounts": "إخفاء الأرقام",
+    "showAmounts": "إظهار الأرقام",
+    "notifications": "الإشعارات",
     "save": "حفظ",
     "cancel": "إلغاء",
     "delete": "حذف",

@@ -47,7 +47,11 @@ describe('unified vehicle workspace custody and terminal projection',()=>{
   it('retains arrival evidence in claim/work-order badge and approval-context reads',()=>{
     const source=readFileSync('src/lib/vehicleVisitLifecycle.ts','utf8');
     const linked=source.slice(source.indexOf('export async function getLinkedVehicleVisit'));
-    expect(linked).toContain('vehicle_location,vehicle_condition,status');
+    const projections=[...linked.matchAll(/\.from\("vehicle_entries" as any\)\.select\(\s*["`]([^"`]+)["`]\s*\)/g)]
+      .map(match=>match[1].split(','));
+    expect(projections).toContainEqual(expect.arrayContaining([
+      'arrival_date','arrival_time','vehicle_location','vehicle_condition','status',
+    ]));
   });
   it('keeps explicit arrival behind role, CAS, idempotency and history guards without broad data repair',()=>{
     const sql=readFileSync('supabase/migrations/20261107115803_vehicle_visit_workspace_intake_and_projection.sql','utf8');

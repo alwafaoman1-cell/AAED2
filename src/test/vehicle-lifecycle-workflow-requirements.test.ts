@@ -25,6 +25,14 @@ describe("vehicle lifecycle requirement policy", () => {
     expect(getVehicleVisitNextBlocker("in_progress", { ...entry, work_order: null }, allowed, false, false)).toBe("workOrderRequired");
     expect(getVehicleVisitNextBlocker("ready", { ...entry, work_order: null }, allowed, false, false)).toBe("finishWorkFirst");
   });
+  it("keeps supervisor approval tied to a linked, approved insurance claim even in exception mode", () => {
+    const supervisor = (...roles: string[]) => roles.includes("supervisor");
+    expect(getVehicleVisitNextBlocker("approved", entry, supervisor, false, false)).toBe("claimApprovalRequired");
+    const approved = { ...entry, claim: { ...entry.claim, status: "approved" } };
+    expect(getVehicleVisitNextBlocker("approved", approved, supervisor, false)).toBeNull();
+    const cash = { id: "cash", vehicle_location: "داخل الورشة", work_order: { id: "order", work_order_type: "cash" } };
+    expect(getVehicleVisitNextBlocker("approved", cash, supervisor, false, false)).toBe("approvalPermissionRequired");
+  });
   it("still routes final delivery through a saved finalized handover instead of fabricating it", () => {
     expect(getVehicleVisitNextBlocker("delivered", entry, allowed, false, false)).toBe("signedHandoverRequired");
     const delivered = { ...entry, work_order: { ...entry.work_order, status: "delivered", vehicle_delivered_at: "2026-11-23T08:00:00Z" } };

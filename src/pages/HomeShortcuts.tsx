@@ -43,32 +43,78 @@ function useBadgeCounts() {
   const [snapshot, setSnapshot] = useState<{ tenantId: string; counts: HomeShortcutCounts } | null>(null);
   const [errorTenant, setErrorTenant] = useState<string | null>(null);
   const latestRequest = useRef(0);
+  const inFlight = useRef<{ tenantId: string; request: number; promise: Promise<void> } | null>(null);
 
-  const fetchCounts = useCallback(async () => {
-    if (!tenantId) return;
+  const fetchCounts = useCallback((): Promise<void> => {
+    if (!tenantId) return Promise.resolve();
+    if (inFlight.current?.tenantId === tenantId) return inFlight.current.promise;
     const request = ++latestRequest.current;
-    try {
-      const counts = await fetchHomeShortcutCounts(tenantId);
-      if (request !== latestRequest.current) return;
-      setSnapshot({ tenantId, counts });
-      setErrorTenant(null);
-    } catch {
-      if (request !== latestRequest.current) return;
-      // Never present a stale local counter as if it came from the cloud.
-      setSnapshot(null);
-      setErrorTenant(tenantId);
-    }
+    const pending = { tenantId, request, promise: Promise.resolve() };
+    inFlight.current = pending;
+    pending.promise = (async () => {
+      try {
+        const counts = await fetchHomeShortcutCounts(tenantId);
+        if (request !== latestRequest.current) return;
+        setSnapshot({ tenantId, counts });
+        setErrorTenant(null);
+      } catch {
+        if (request !== latestRequest.current) return;
+        // Never present a stale local counter as if it came from the cloud.
+        setSnapshot(null);
+        setErrorTenant(tenantId);
+      } finally {
+        if (inFlight.current === pending) inFlight.current = null;
+      }
+    })();
+    return pending.promise;
   }, [tenantId]);
 
   useEffect(() => {
-    void fetchCounts();
-    const id = setInterval(fetchCounts, 60_000); // refresh every minute
-    return () => { clearInterval(id); latestRequest.current += 1; };
-  }, [fetchCounts]);
+    if (!tenantId) return;
+    let disposed = false;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    const stopTimer = () => {
+      if (interval !== null) clearInterval(interval);
+      interval = null;
+    };
+    const refreshVisible = () => {
+      if (disposed || document.visibilityState === "hidden") return;
+      const pending = inFlight.current;
+      if (pending?.tenantId === tenantId && pending.request !== latestRequest.current) {
+        // A read started before hiding is no longer a fresh return-to-tab
+        // snapshot. Finish it before starting one replacement, without overlap.
+        void pending.promise.then(() => {
+          if (!disposed && document.visibilityState !== "hidden") void fetchCounts();
+        });
+      } else {
+        void fetchCounts();
+      }
+    };
+    const onVisibilityChange = () => {
+      stopTimer();
+      if (document.visibilityState === "hidden") {
+        latestRequest.current += 1;
+        return;
+      }
+      refreshVisible();
+      interval = setInterval(() => {
+        if (document.visibilityState !== "hidden") void fetchCounts();
+      }, 60_000);
+    };
+    onVisibilityChange();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      disposed = true;
+      stopTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      latestRequest.current += 1;
+      inFlight.current = null;
+    };
+  }, [fetchCounts, tenantId]);
 
   return {
     counts: snapshot?.tenantId === tenantId ? snapshot.counts : null,
-    error: errorTenant === tenantId,
+    error: !!tenantId && errorTenant === tenantId,
     retry: fetchCounts,
   };
 }

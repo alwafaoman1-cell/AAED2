@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { buildVehicleEntryHtml } from "@/lib/vehicleEntryService";
+import { collectVisitAttachments } from "@/lib/vehicleVisitAttachments";
 
 const root = process.cwd();
 const read = (path: string) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
@@ -189,10 +190,13 @@ describe("vehicle entry receipt contract", () => {
     expect(detail).toContain("entry.customer || entry.customers");
     expect(detail).toContain("entry.vehicle || entry.vehicles");
     expect(detail).toContain("entry.delivered_by || entry.delivered_by_snapshot");
-    expect(detail).toContain("entry.damage_marks || entry.vehicle_entry_damage_marks");
-    expect(detail).toContain("<VehicleVisitAttachments entryId={entry.id} />");
-    const attachments = read("src/components/vehicle-entry/VehicleVisitAttachments.tsx");
-    expect(attachments).toContain("src={item.url}");
+    expect(detail).toContain("<VehicleVisitCondition entry={entry}");
+    expect(detail).toContain("<VehicleVisitAttachments entryId={entry.id}");
+    const sections = read("src/components/vehicle-entry/VehicleVisitDetailSections.tsx");
+    expect(sections).toContain("entry.damage_marks ?? entry.vehicle_entry_damage_marks");
+    const files = collectVisitAttachments({ vehicle_media: [{ id: "media-1", media_type: "image", url: "https://resolved.example/file", public_url: "https://stale.example/file" }] }, { documents: [], documentFiles: [] });
+    expect(files.intake).toHaveLength(1);
+    expect(files.intake[0].url).toBe("https://resolved.example/file");
   });
 
   it("renders the entry barcode and the saved declaration into print HTML", () => {

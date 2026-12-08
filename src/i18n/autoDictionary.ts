@@ -45,7 +45,6 @@ const LOCALE_VALUE_TRANSLATIONS = buildLocaleValueTranslations(
 const CURATED_AR_TO_EN: Record<string, string> = {
   "· زيارة مراجعة": "· Review visit",
   "طباعة الكل": "Print all",
-  "إزالة من المسودة": "Remove from draft",
   "نماذج إرسال المهندس": "Engineer email templates",
   "إغلاق المعاينة": "Close preview",
   "تنزيل نسخة المعاينة": "Download preview copy",
@@ -955,6 +954,11 @@ const CURATED_AR_TO_EN: Record<string, string> = {
 };
 
 const COMMON_UI_OVERRIDES: Record<string, string> = {
+  "إزالة من المسودة": "Remove from draft",
+  "إضافة إلى ملف الزيارة": "Add to visit",
+  "حفظ والتحقق…": "Saving and verifying…",
+  "إعادة المحاولة بنفس البيانات": "Retry the same data",
+  "العودة للخيارات": "Back to options",
   "جاري التجهيز...": "Preparing...",
   "فتح المعاينة": "Open preview",
   "اضغط لفتح الملف الإلكتروني الكامل للمركبة": "Open the complete electronic vehicle file",

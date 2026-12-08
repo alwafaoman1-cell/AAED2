@@ -3,6 +3,7 @@ import type { Json } from "@/integrations/supabase/types";
 import type { DocumentExtractionResult, DocumentPage, DocumentType, EntityMatch, ExtractedField, ExtractionIssue, ProcessingStatus } from "./types";
 import { DOCUMENT_ENGINE_VERSION } from "./types";
 import type { SupportedDocumentMime } from "./fileSafety";
+import { isDocumentWorkerDispatchEnabled } from "./config";
 
 export type DocumentAccessScope = "operational" | "finance" | "restricted";
 
@@ -76,7 +77,38 @@ export async function enqueueDocumentProcessing(fileId: string, engineVersion = 
   if (error) throw error;
   const queued = data?.[0];
   if (!queued) throw new Error("DOCUMENT_WORKER_ENQUEUE_FAILED");
+  if (isDocumentWorkerDispatchEnabled() && ["queued", "retryable_failed"].includes(queued.processing_status)) {
+    // The committed cloud row is the durable task. A failed wakeup never
+    // relabels that task as failed; the server cron will pick it up again.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const kicked = await supabase.functions.invoke("document-worker-dispatch", {
+        body: { extraction_id: queued.extraction_id }, signal: controller.signal,
+      });
+      if (kicked.error) console.warn("DOCUMENT_WORKER_DISPATCH_DEFERRED");
+    } catch {
+      console.warn("DOCUMENT_WORKER_DISPATCH_DEFERRED");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   return { extractionId: queued.extraction_id, status: queued.processing_status as ProcessingStatus };
+}
+
+/** Poll queue metadata without repeatedly downloading OCR pages and fields. */
+export async function loadDocumentProcessingStatus(tenantId: string, extractionId: string): Promise<{
+  status: ProcessingStatus; engineVersion: string;
+}> {
+  await assertCurrentTenant(tenantId);
+  const { data, error } = await supabase.from("document_extractions").select("status,engine_version")
+    .eq("tenant_id", tenantId).eq("id", extractionId).single();
+  if (error) throw error;
+  if (!data || typeof data.engine_version !== "string" || !data.engine_version ||
+      !["uploaded", "queued", "processing", "extracted", "needs_review", "verified", "failed", "retryable_failed"].includes(data.status)) {
+    throw new Error("DOCUMENT_PROCESSING_STATUS_INVALID");
+  }
+  return { status: data.status as ProcessingStatus, engineVersion: data.engine_version };
 }
 
 export async function loadDocumentExtraction(tenantId: string, extractionId: string): Promise<DocumentExtractionResult> {

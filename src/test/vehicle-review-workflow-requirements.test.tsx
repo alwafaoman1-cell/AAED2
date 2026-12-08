@@ -3,7 +3,7 @@ import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 const mock=vi.hoisted(()=>({strict:true,rpc:vi.fn(),single:vi.fn(),navigate:vi.fn(),success:vi.fn(),error:vi.fn()}));
 vi.mock('react-router-dom',()=>({useNavigate:()=>mock.navigate}));
-vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en',dir:()=> 'ltr'}})}));
+vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key==='common.close'?'Close':key,i18n:{language:'en',dir:()=> 'ltr'}})}));
 vi.mock('@/contexts/AuthContext',()=>({useAuth:()=>({hasRole:()=>true})}));
 vi.mock('@/hooks/useWorkflowRequirements',()=>({useWorkflowRequirements:()=>({requirementsEnabled:mock.strict})}));
 vi.mock('sonner',()=>({toast:{success:mock.success,error:mock.error}}));

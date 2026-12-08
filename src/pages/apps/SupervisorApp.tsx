@@ -1,8 +1,8 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ClipboardEvent, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ChevronDown, ClockAlert, ListFilter, LogOut, Moon, Plus, RefreshCw, Search, Sun } from "lucide-react";
+import { ArrowLeft, BellRing, ChevronDown, ClockAlert, History, ListFilter, LogOut, Moon, Plus, RefreshCw, Search, Sun } from "lucide-react";
 import { useTheme } from "@/contexts/useTheme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
+import { ApprovalIdleToast } from "@/components/ApprovalIdleVehicleAlert";
 import { SupervisorVehicleCard } from "@/components/supervisor/SupervisorVehicleCard";
 import type { SupervisorPanelSelection } from "@/components/supervisor/SupervisorActionPanel";
 import { listSupervisorLegacyOrders, listSupervisorMilestones, listSupervisorVisits, supervisorEntryPath, supervisorVehicleFromVisit, SUPERVISOR_CENTER_CHANNEL_SUPPORTED, SUPERVISOR_PAGE_SIZE, type SupervisorChannel, type SupervisorTab, type SupervisorVehicle } from "@/lib/supervisorWorkspace";
@@ -21,6 +22,8 @@ import { getEntryRearThumbnailUrls } from "@/lib/vehicleRearThumbnails";
 import "@/lib/i18n/supervisorWorkspace";
 import "@/lib/i18n/vehicleEntryLabels";
 import { useSupervisorTheme } from "@/hooks/useSupervisorTheme";
+import { APPROVAL_IDLE_ALERT_PARAM, useApprovalIdleVehicles } from "@/hooks/useApprovalIdleVehicles";
+import { SUPERVISOR_ACTIVITY_PATH } from "@/lib/supervisorActivity";
 
 const SupervisorActionPanel = lazy(() => import("@/components/supervisor/SupervisorActionPanel").then((module) => ({ default: module.SupervisorActionPanel })));
 const tabs = ["in_workshop", "awaiting_arrival", "with_customer", "needs_review", "delivered", "cancelled", "legacy"] as const;
@@ -35,6 +38,7 @@ export default function SupervisorApp() {
   const { resolved: resolvedTheme, setTheme } = useTheme();
   const { profile, signOut, hasRole } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const canEntry = useCan("Vehicles", "Create/Edit");
   const canExpense = useCan("Expenses", "Add/Edit/Delete");
@@ -53,6 +57,7 @@ export default function SupervisorApp() {
   const [pageState, setPageState] = useState({ scope: "", page: 1 });
   const [searchPage, setSearchPage] = useState(1);
   const [overduePage, setOverduePage] = useState<number | null>(null);
+  const [approvalIdlePage, setApprovalIdlePage] = useState(1);
   const [selection, setSelection] = useState<SupervisorPanelSelection | null>(null);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -61,10 +66,11 @@ export default function SupervisorApp() {
     window.addEventListener("focus", refresh);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, []);
-  const showingOverdue = overduePage !== null;
+  const showingApprovalIdle = searchParams.get("alert") === APPROVAL_IDLE_ALERT_PARAM;
+  const showingOverdue = !showingApprovalIdle && overduePage !== null;
   const submittedPlate = submittedSearch?.kind === "plate" ? submittedSearch : null;
   const submittedGeneral = submittedSearch?.kind === "general" ? submittedSearch.query : null;
-  const resultTab = showingOverdue ? "overdue" : submittedSearch ? "all" : tab;
+  const resultTab = showingApprovalIdle ? "approval_idle" : showingOverdue ? "overdue" : submittedSearch ? "all" : tab;
   const filters = useMemo(() => {
     if (showingOverdue) return {};
     if (submittedPlate) return { channel: "all" as const, stage: "all" as const, plateDigits: submittedPlate.digits, plateLetters: submittedPlate.letters };
@@ -73,10 +79,11 @@ export default function SupervisorApp() {
   }, [showingOverdue, submittedPlate, submittedGeneral, channel, stage]);
   const scope = JSON.stringify([profile?.tenant_id, tab, channel, stage]);
   const previousListPage = pageState.scope === scope ? pageState.page : 1;
-  const page = overduePage ?? (submittedSearch ? searchPage : previousListPage);
+  const page = showingApprovalIdle ? approvalIdlePage : overduePage ?? (submittedSearch ? searchPage : previousListPage);
   const setPage = (value: number) => {
     const nextPage = Math.max(1, value);
-    if (showingOverdue) setOverduePage(nextPage);
+    if (showingApprovalIdle) setApprovalIdlePage(nextPage);
+    else if (showingOverdue) setOverduePage(nextPage);
     else if (submittedSearch) setSearchPage(nextPage);
     else setPageState({ scope, page: nextPage });
   };
@@ -84,10 +91,10 @@ export default function SupervisorApp() {
   const center = useQuery({
     queryKey: ["vehicle_visit", "center", "supervisor", profile?.tenant_id, resultTab, filters, page],
     queryFn: () => {
-      if (resultTab === "legacy") throw new Error("VEHICLE_CENTER_INVALID_TAB");
+      if (resultTab === "legacy" || resultTab === "approval_idle") throw new Error("VEHICLE_CENTER_INVALID_TAB");
       return listSupervisorVisits({ tab: resultTab, page, filters });
     },
-    enabled: Boolean(profile?.tenant_id) && resultTab !== "legacy" && !usingOverdueFirstPage,
+    enabled: Boolean(profile?.tenant_id) && !showingApprovalIdle && resultTab !== "legacy" && !usingOverdueFirstPage,
     staleTime: visibleListRefreshMs,
     refetchInterval: selection ? false : visibleListRefreshMs,
   });
@@ -104,13 +111,17 @@ export default function SupervisorApp() {
   const overdueFirstPage = useQuery({
     queryKey: ["vehicle_visit", "center", "supervisor", profile?.tenant_id, "overdue", {}, 1],
     queryFn: () => listSupervisorVisits({ tab: "overdue", page: 1, filters: {} }),
-    enabled: Boolean(profile?.tenant_id) && (showingOverdue || !mainList.isPending),
+    enabled: Boolean(profile?.tenant_id) && !showingApprovalIdle && (showingOverdue || !mainList.isPending),
     staleTime: overdueRefreshMs,
     // Realtime invalidations also refresh these queries when relevant records change.
     refetchInterval: selection ? false : overdueRefreshMs,
   });
-  const centerPage = usingOverdueFirstPage ? overdueFirstPage : center;
-  const active = usingOverdueFirstPage ? overdueFirstPage : mainList;
+  const approvalIdleSummary = useApprovalIdleVehicles({ enabled: !showingApprovalIdle && !mainList.isPending, pause: Boolean(selection) });
+  const approvalIdleList = useApprovalIdleVehicles({ enabled: showingApprovalIdle, page: approvalIdlePage, pageSize: SUPERVISOR_PAGE_SIZE, pause: Boolean(selection) });
+  const approvalIdle = showingApprovalIdle ? approvalIdleList : approvalIdleSummary;
+  const approvalIdleTotal = approvalIdle.isSuccess ? approvalIdle.data.total : undefined;
+  const centerPage = showingApprovalIdle ? approvalIdleList : usingOverdueFirstPage ? overdueFirstPage : center;
+  const active = showingApprovalIdle ? approvalIdleList : usingOverdueFirstPage ? overdueFirstPage : mainList;
   const overdueSummary = showingOverdue ? centerPage : overdueFirstPage;
   const overdueTotal = overdueSummary.isError || !profile?.tenant_id ? undefined
     : overdueSummary.data?.total ?? overdueFirstPage.data?.total;
@@ -122,10 +133,11 @@ export default function SupervisorApp() {
     ? legacy.data?.pagination.totalPages || 1 : Math.ceil((centerPage.data?.total || 0) / SUPERVISOR_PAGE_SIZE));
   useEffect(() => {
     if (active.isFetching || error || total === undefined || page <= pages) return;
-    if (showingOverdue) setOverduePage(pages);
+    if (showingApprovalIdle) setApprovalIdlePage(pages);
+    else if (showingOverdue) setOverduePage(pages);
     else if (submittedSearch) setSearchPage(pages);
     else setPageState({ scope, page: pages });
-  }, [active.isFetching, error, total, page, pages, scope, showingOverdue, submittedSearch]);
+  }, [active.isFetching, error, total, page, pages, scope, showingApprovalIdle, showingOverdue, submittedSearch]);
   const entryIds = rows.flatMap((row) => row.entryId ? [row.entryId] : []);
   const thumbnails = useQuery({
     queryKey: ["vehicle_media", "entry_rear_thumbnails", profile?.tenant_id, entryIds.join("|")],
@@ -141,6 +153,17 @@ export default function SupervisorApp() {
   });
   const filterCount = Number(tab !== "active" && tab !== "all") + Number(channel !== "all") + Number(stage !== "all");
 
+  function setApprovalIdleView(open: boolean) {
+    setApprovalIdlePage(1);
+    if (open === showingApprovalIdle) return;
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      if (open) next.set("alert", APPROVAL_IDLE_ALERT_PARAM);
+      else next.delete("alert");
+      return next;
+    });
+  }
+
   function closeSearch() {
     setPlateDigits("");
     setPlateLetters("");
@@ -152,6 +175,7 @@ export default function SupervisorApp() {
 
   function resetList(scope: "active" | "all") {
     closeSearch();
+    setApprovalIdleView(false);
     setOverduePage(null);
     setTab(scope);
     setChannel("all");
@@ -176,9 +200,10 @@ export default function SupervisorApp() {
     const isSameSearch = nextSearch.kind === "plate"
       ? submittedPlate?.digits === nextSearch.digits && submittedPlate?.letters === nextSearch.letters
       : submittedGeneral === nextSearch.query;
+    setApprovalIdleView(false);
     setOverduePage(null);
     setSearchPage(1);
-    if (!showingOverdue && searchPage === 1 && isSameSearch) {
+    if (!showingOverdue && !showingApprovalIdle && searchPage === 1 && isSameSearch) {
       void center.refetch();
     } else setSubmittedSearch(nextSearch);
   }
@@ -211,6 +236,7 @@ export default function SupervisorApp() {
     if (canEntry) navigate(supervisorEntryPath(row));
   }
   return <main dir={i18n.dir()} className="min-h-dvh bg-background pb-6 text-foreground">
+    <ApprovalIdleToast count={approvalIdleTotal} />
     <header className="app-top-bar supervisor-top-bar sticky top-0 z-20 border-b border-border bg-background pb-2">
       <div className="mx-auto flex max-w-screen-2xl flex-wrap items-center justify-between gap-1.5 sm:gap-4">
         <div className="min-w-0">
@@ -218,10 +244,23 @@ export default function SupervisorApp() {
           <p className="mt-0.5 hidden text-xs text-muted-foreground md:block">{t("subtitle")}</p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-0.5 sm:gap-1 [&_button]:min-h-11 [&_button]:min-w-11">
+          <Button type="button" variant={showingApprovalIdle ? "secondary" : "ghost"} aria-pressed={showingApprovalIdle}
+            aria-label={approvalIdleTotal === undefined ? t("approvalIdleTitle") : t("approvalIdleCountLabel", { count: approvalIdleTotal })}
+            title={t("approvalIdleTitle")} className="gap-1.5 px-2 sm:px-3"
+            onClick={() => setApprovalIdleView(!showingApprovalIdle)}>
+            <BellRing className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden text-xs sm:inline sm:text-sm">{t("approvalIdleShort")}</span>
+            <bdi className="rounded bg-warning/10 px-1.5 font-semibold tabular-nums text-warning">
+              {approvalIdleTotal ?? (approvalIdle.isPending ? "…" : "—")}
+            </bdi>
+          </Button>
           <Button type="button" variant={showingOverdue ? "secondary" : "ghost"} aria-pressed={showingOverdue}
             aria-label={overdueTotal === undefined ? t("overdueTitle") : t("overdueCountLabel", { count: overdueTotal })}
             title={t("overdueTitle")} className="gap-1.5 px-2 sm:px-3"
-            onClick={() => setOverduePage(showingOverdue ? null : 1)}>
+            onClick={() => {
+              setApprovalIdleView(false);
+              setOverduePage(showingOverdue ? null : 1);
+            }}>
             <ClockAlert className="h-4 w-4" aria-hidden="true" />
             <span className="text-xs sm:text-sm">{t("overdueShort")}</span>
             <bdi className="rounded bg-warning/10 px-1.5 font-semibold tabular-nums text-warning">
@@ -229,12 +268,20 @@ export default function SupervisorApp() {
             </bdi>
           </Button>
           <LanguageSwitcher compactOnMobile />
+          {hasRole("admin", "manager") && <Button type="button" variant="ghost" className="gap-1.5 px-2 sm:px-3"
+            aria-label={t("supervisorActivity")} title={t("supervisorActivity")} onClick={() => navigate(SUPERVISOR_ACTIVITY_PATH)}>
+            <History className="size-4" aria-hidden="true" />
+            <span className="hidden text-xs sm:inline sm:text-sm">{t("supervisorActivity")}</span>
+          </Button>}
           <Button variant="ghost" size="icon" aria-label={t("theme")} title={t(resolvedTheme === "dark" ? "lightTheme" : "darkTheme")}
             onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>{resolvedTheme === "dark" ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}</Button>
           <Button variant="ghost" className="gap-2 px-0 sm:px-3" aria-label={t("refresh")} title={t("refresh")}
             disabled={active.isFetching} onClick={() => {
               void active.refetch();
-              if (!usingOverdueFirstPage) void overdueFirstPage.refetch();
+              if (!showingApprovalIdle) {
+                if (!usingOverdueFirstPage) void overdueFirstPage.refetch();
+                void approvalIdleSummary.refetch();
+              }
             }}>
             <RefreshCw className={`h-4 w-4 ${active.isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
             <span className="hidden sm:inline">{t("refresh")}</span>
@@ -292,7 +339,7 @@ export default function SupervisorApp() {
             </Button>
             <p id="supervisor-general-search-hint" className="col-span-2 text-xs leading-5 text-muted-foreground">{t("generalSearchHint")}</p>
           </form>
-          {!showingOverdue && !submittedSearch && <>
+          {!showingApprovalIdle && !showingOverdue && !submittedSearch && <>
             <div className="grid min-w-0 grid-cols-2 items-end gap-2 pt-1 md:grid-cols-[repeat(3,minmax(0,1fr))_auto]">
               <label className="col-span-2 min-w-0 space-y-1 text-xs md:col-span-1">{t("custody")}
                 <select className="block min-h-11 w-full rounded-md border border-input bg-background px-2 text-sm" value={tab}
@@ -332,23 +379,28 @@ export default function SupervisorApp() {
       </section>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h2 className="min-w-0 text-base font-semibold">
-          {showingOverdue ? t("overdueTitle")
+          {showingApprovalIdle ? t("approvalIdleTitle") : showingOverdue ? t("overdueTitle")
             : submittedPlate ? <>{t("plateResults")} <bdi className="ms-1 font-mono">{[submittedPlate.letters, submittedPlate.digits].filter(Boolean).join(" ")}</bdi></>
             : submittedGeneral ? <>{t("generalResults")} <bdi className="ms-1 [overflow-wrap:anywhere]">{submittedGeneral}</bdi></>
             : t(tab === "active" ? "recentVehicles" : tab === "all" ? "allVehicles" : tab)}
         </h2>
-        {showingOverdue || submittedSearch
-          ? <Button variant="outline" className="min-h-11 gap-2" onClick={showingOverdue ? () => setOverduePage(null) : closeSearch}>
+        {showingApprovalIdle || showingOverdue || submittedSearch
+          ? <Button variant="outline" className="min-h-11 gap-2" onClick={() => {
+            if (showingApprovalIdle) setApprovalIdleView(false);
+            else if (showingOverdue) setOverduePage(null);
+            else closeSearch();
+          }}>
             <ArrowLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />{t("backToPreviousList")}
           </Button>
           : <Button variant="ghost" className="min-h-11 px-2" onClick={() => resetList(tab === "active" ? "all" : "active")}>
             {t(tab === "active" ? "showAll" : "backToRecent")}
           </Button>}
       </div>
+      {showingApprovalIdle && <p className="text-xs text-muted-foreground">{t("approvalIdleDescription")}</p>}
       {showingOverdue && <p className="text-xs text-muted-foreground">{t("overdueDescription")}</p>}
-      {!showingOverdue && submittedSearch && <p className="text-xs text-muted-foreground">{t("plateSearchAll")}</p>}
+      {!showingApprovalIdle && !showingOverdue && submittedSearch && <p className="text-xs text-muted-foreground">{t("plateSearchAll")}</p>}
       {milestones.isError && <p role="status" className="text-xs text-warning">{t("timingFailed")}</p>}
-      {!submittedSearch && !SUPERVISOR_CENTER_CHANNEL_SUPPORTED && resultTab !== "legacy" && <p role="status" className="text-xs text-muted-foreground">{t("channelPending")}</p>}
+      {!showingApprovalIdle && !submittedSearch && !SUPERVISOR_CENTER_CHANNEL_SUPPORTED && resultTab !== "legacy" && <p role="status" className="text-xs text-muted-foreground">{t("channelPending")}</p>}
       {resultTab === "legacy" && <p className="rounded-lg border border-border bg-muted/50 p-3 text-xs">{t("legacyNotice")}</p>}
       {!profile?.tenant_id || active.isPending ? <p role="status" className="py-8 text-center text-sm">{t("loading")}</p>
         : error ? <section role="alert" className="rounded-xl border border-destructive p-4 text-sm"><p>{t("loadError")}</p><Button className="mt-3 min-h-11" onClick={() => void active.refetch()}>{t("retry")}</Button></section>
@@ -359,7 +411,9 @@ export default function SupervisorApp() {
                 permissions={{ expense: canExpense, stages: canStages, workOrder: canOrder, entry: canEntry, messages: canMessages }}
                 milestones={milestones.isError ? undefined : milestones.data} now={now}
                 onAction={(action, current) => setSelection({ action, row: current })} onOpenEntry={openEntry} onPhotoSaved={refreshVehiclePhotoFile} />)}
-            </div> : <p role="status" className="rounded-xl border border-border p-6 text-center text-sm">{t(resultTab === "legacy" && total ? "legacyEmpty" : "empty")}</p>}
+            </div> : <p role="status" className="rounded-xl border border-border p-6 text-center text-sm">
+              {t(showingApprovalIdle ? "approvalIdleEmpty" : resultTab === "legacy" && total ? "legacyEmpty" : "empty")}
+            </p>}
             {pages > 1 && <div className="flex flex-wrap items-center justify-center gap-3" aria-label={t("pagination", { page, pages })}>
               <Button className="min-h-11" variant="outline" disabled={page <= 1 || active.isFetching} onClick={() => setPage(page - 1)}>{t("previous")}</Button>
               <span className="text-sm" aria-live="polite">{t("pagination", { page, pages })}</span>

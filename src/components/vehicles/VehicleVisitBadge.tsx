@@ -5,10 +5,10 @@ import { getLinkedVehicleVisit } from "@/lib/vehicleVisitLifecycle";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function VehicleVisitBadge({ source, id, interactive = true }: { source: "claim" | "work_order"; id?: string | null; interactive?: boolean }) {
+export function VehicleVisitBadge({ source, id, interactive = true, tenantId }: { source: "claim" | "work_order"; id?: string | null; interactive?: boolean; tenantId?: string }) {
   const { t } = useTranslation();
   const query = useQuery({
-    queryKey: ["vehicle_visit", "linked", source, id],
+    queryKey: tenantId ? ["vehicle_visit", "linked", source, id, tenantId] : ["vehicle_visit", "linked", source, id],
     queryFn: () => getLinkedVehicleVisit(source, id!),
     enabled: Boolean(id && UUID.test(id)), staleTime: 15_000,
     refetchOnWindowFocus: true, refetchInterval: 60_000,

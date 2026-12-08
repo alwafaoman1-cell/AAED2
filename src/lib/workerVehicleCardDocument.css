@@ -1,0 +1,92 @@
+@page { size: A4 portrait; margin: 0; }
+
+html, body { margin: 0; padding: 0; background: #e5e5e5; }
+* { box-sizing: border-box; text-rendering: geometricPrecision; }
+
+.worker-vehicle-card {
+  /* Leave a fraction of a millimetre for A4 raster and printer rounding. */
+  width: 210mm;
+  height: 296.5mm;
+  margin: 0 auto 6mm;
+  padding: 14mm 15mm;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  color: #111;
+  font: 10.5pt / 1.45 Arial, Tahoma, "Noto Sans Arabic", sans-serif;
+}
+
+.worker-vehicle-card > * { flex: none; }
+.worker-card-heading, .worker-card-section, .worker-card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 3mm;
+}
+
+.worker-card-heading {
+  border-bottom: .5mm solid #111;
+  padding-bottom: 3mm;
+}
+
+.worker-card-heading h1 { font-size: 20pt; line-height: 1.25; margin: 0; }
+.worker-card-order { width: 52mm; flex: none; padding: 2mm 3mm; border: .35mm solid #111; text-align: center; }
+.worker-card-order small, .worker-card-order b { display: block; }
+.worker-card-order b { min-height: 6mm; font-size: 13pt; overflow-wrap: anywhere; }
+.worker-card-order small, .worker-card-field > span { font-size: 9pt; }
+
+.worker-card-identity, .worker-card-meta, .worker-card-signoff {
+  display: grid;
+  align-items: end;
+  gap: 4mm;
+  margin-top: 3mm;
+}
+
+.worker-card-identity { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+.worker-card-meta, .worker-card-signoff { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.worker-card-field { min-width: 0; }
+.worker-card-field > span, .worker-card-field > b { display: block; }
+.worker-card-field > b {
+  min-height: 7mm;
+  border-bottom: .24mm solid #333;
+  font-size: 11pt;
+  overflow-wrap: anywhere;
+}
+
+.worker-card-plate > b { min-height: 10mm; font-size: 22pt; line-height: 1.25; }
+[dir="rtl"] .worker-card-field > b { text-align: right; }
+.worker-card-section { margin: 4mm 0 1.5mm; border-bottom: .35mm solid #111; padding-bottom: 1mm; }
+.worker-card-section h2 { margin: 0; font-size: 11pt; }
+.worker-card-section small { font-size: 7.5pt; }
+
+.worker-card-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 10pt;
+}
+
+.worker-card-table th, .worker-card-table td { border: .24mm solid #444; padding: 1.4mm; }
+.worker-card-table th { background: #eee; font-size: 8.5pt; line-height: 1.25; }
+.worker-card-table td { height: 9.5mm; vertical-align: middle; overflow-wrap: anywhere; }
+.worker-card-table th:nth-child(1) { width: 6%; }
+.worker-card-table th:nth-child(2) { width: 45%; }
+.worker-card-table th:nth-child(3), .worker-card-table th:nth-child(4) { width: 9%; }
+.worker-card-table th:nth-child(1), .worker-card-table th:nth-child(3), .worker-card-table th:nth-child(4),
+.worker-card-table td:nth-child(1), .worker-card-table td:nth-child(3), .worker-card-table td:nth-child(4) { text-align: center; }
+.worker-card-table td:nth-child(2) { vertical-align: top; }
+.worker-card-description { white-space: pre-wrap; }
+.worker-card-checkbox { display: inline-block; width: 3.5mm; height: 3.5mm; border: .3mm solid #111; vertical-align: middle; }
+.worker-card-lines { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 42mm; max-height: 68mm; }
+.worker-card-lines div { flex: 1 1 0; min-height: 7mm; border-bottom: .23mm solid #777; }
+.worker-card-signoff { margin: 4mm 0 2mm; }
+.worker-card-footer { margin-top: auto; padding-top: 2mm; border-top: .24mm solid #333; font-size: 8pt; }
+.worker-card-footer [data-worker-card-page-number] { white-space: nowrap; }
+
+@media print {
+  html, body { background: #fff; }
+  .worker-vehicle-card { margin: 0 auto; }
+  .worker-vehicle-card + .worker-vehicle-card { break-before: page; }
+  .worker-vehicle-card { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

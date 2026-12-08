@@ -1,79 +1,70 @@
-import { vehicleRunningStatusLabel } from "@/lib/vehicleRunningStatus";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ClipboardList, Download, Edit, ExternalLink, FileText, Loader2, Mail, Printer, QrCode, ShieldCheck } from "lucide-react";
+import { ArrowRight, ChevronDown, ClipboardList, Download, Edit, ExternalLink, FileText, Loader2, Mail, MessageCircle, Printer, QrCode, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/contexts/AuthContext";
 import { queryKeys } from "@/lib/queryKeys";
 import { getTemplateSettingsAsync } from "@/lib/pdfGenerator";
-import {
-  buildVehicleEntryHtml,
-  currentVehicleEntrySignatures,
-  getVehicleEntryPresence,
-  getVehicleEntryVisitPurpose,
-  getVehicleEntry,
-  issueVehicleEntry,
-  vehicleEntryStatusKey,
-} from "@/lib/vehicleEntryService";
-import { downloadSanitizedPdf, openAndPrintWindow, openSanitizedPdfWindow } from "@/lib/safePdfWindow";
+import { buildVehicleEntryHtml, currentVehicleEntrySignatures, getVehicleEntryPresence, getVehicleEntryVisitPurpose, getVehicleEntry, issueVehicleEntry, vehicleEntryStatusKey } from "@/lib/vehicleEntryService";
+import { downloadSanitizedPdf, openAndPrintWindow, openSanitizedPdfPreviewWindow } from "@/lib/safePdfWindow";
 import { printVehicleEntrySticker } from "@/lib/vehicleEntrySticker";
 import { VehicleVisitControlPanel } from "./VehicleVisitControlPanel";
 import { toast } from "sonner";
 import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
 import VehicleIntakeReceiptPanel from "@/components/vehicle-entry/VehicleIntakeReceiptPanel";
 import VehicleCustomerPortalPanel from "@/components/vehicle-entry/VehicleCustomerPortalPanel";
-import { VehicleVisitAttachments } from "@/components/vehicle-entry/VehicleVisitAttachments";
+import VehicleCustomerMessageCenter from "@/components/vehicle-entry/VehicleCustomerMessageCenter";
 import { getVehicleEntryPrintSource } from "@/lib/vehicleEntryPrintSource";
 import ClaimEngineerEmailDialog from "@/components/insurance/ClaimEngineerEmailDialog";
 import { persistedEntryClaimId } from "@/lib/claimEngineerEmail";
+import { getVehicleVisitDetail } from "@/lib/vehicleVisitLifecycle";
+import { hasConfirmedVehicleEntryWorkOrderLink } from "@/lib/vehicleEntryWorkOrderLink";
+import { getReviewVisitContext, isVehicleReviewVisit } from "@/lib/vehicleReviewVisit";
+import { getIntakeReceiptContext, getIntakeReceiptPermissions } from "@/lib/vehicleIntakeReceipt";
+import { VehicleVisitCondition, VehicleVisitSavedSignatures, VisitField } from "@/components/vehicle-entry/VehicleVisitDetailSections";
+import { VehicleVisitAttachments } from "@/components/vehicle-entry/VehicleVisitAttachments";
+import { VehicleVisitNotes } from "@/components/vehicle-entry/VehicleVisitNotes";
+import { VehicleVisitQuickAdd, VehicleVisitPartsExpenses } from "@/components/vehicle-entry/VehicleVisitQuickAdd";
+import "@/lib/i18n/vehicleVisitDetailWorkspace";
+import { isVehicleVisitAwaitingArrival } from "@/lib/vehicleVisitIntake";
+import { mergeRecordedSnapshot, visitRecordedValue } from "@/lib/vehicleVisitPresentation";
 
 function fmtDateTime(value?: string | null) {
-  if (!value) return "—";
-  return new Date(value).toLocaleString("en-GB", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  if (!value || !Number.isFinite(Date.parse(value))) return "—";
+  return new Date(value).toLocaleString("en-GB", { timeZone: "Asia/Muscat", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 export default function VehicleEntryDetail() {
-  const { id } = useParams();
-  const navigate = useNavigate();
-  const qc = useQueryClient();
-  const { user, hasRole } = useAuth();
-  const canEmailEngineer = hasRole("admin", "manager", "insurance", "supervisor");
-  const { i18n, t } = useTranslation();
+  const { id } = useParams(); const navigate = useNavigate(); const qc = useQueryClient();
+  const { user, profile, hasRole } = useAuth();
+  const { i18n, t } = useTranslation(); const { t: text } = useTranslation("vehicleVisitDetailWorkspace");
   const english = i18n.language.startsWith("en");
-  const cardTitle = (ar: string, en: string) => <div><h2 className="text-lg font-bold">{english ? en : ar}</h2>{!english && <p className="text-xs uppercase tracking-wide text-muted-foreground">{en}</p>}</div>;
-  const [printing, setPrinting] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const [printingSticker, setPrintingSticker] = useState(false);
-  const [showEngineerEmail, setShowEngineerEmail] = useState(false);
-
-  const detail = useQuery({
-    queryKey: queryKeys.vehicleEntries.detail(id),
-    queryFn: () => getVehicleEntry(id!),
-    enabled: !!id,
-    staleTime: 60_000,
-  });
-
-  const issueMutation = useMutation({
-    mutationFn: () => issueVehicleEntry(id!, user?.id),
-    onSuccess: (row) => {
-      qc.setQueryData(queryKeys.vehicleEntries.detail(id), row);
-      qc.invalidateQueries({ queryKey: queryKeys.vehicleEntries.all });
-      toast.success("تم إصدار استلام المركبة");
-    },
-    onError: (error: any) => toast.error(error?.message || "تعذر إصدار استلام المركبة"),
-  });
-
+  const canCommunicate = hasRole("admin", "manager", "insurance", "supervisor");
+  const [printing, setPrinting] = useState(false); const [previewing, setPreviewing] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false); const [printingSticker, setPrintingSticker] = useState(false);
+  const [showEngineerEmail, setShowEngineerEmail] = useState(false); const [messagesOpen, setMessagesOpen] = useState(false);
+  const [tab, setTab] = useState("summary");
+  const detail = useQuery({ queryKey: queryKeys.vehicleEntries.detail(id), queryFn: () => getVehicleEntry(id!), enabled: !!id, staleTime: 60_000 });
+  const visit = useQuery({ queryKey: ["vehicle_visit", "detail", id, "workspace-summary", profile?.tenant_id], queryFn: () => getVehicleVisitDetail(id!, { includeOperationalFile: false }), enabled: !!id && !!profile?.tenant_id, staleTime: 30_000 });
+  const reviewContext = useQuery({ queryKey: ["vehicle-review-workspace-context", profile?.tenant_id, id], enabled: !!id && !!profile?.tenant_id && isVehicleReviewVisit(detail.data), queryFn: async () => {
+    const result = await getReviewVisitContext(id!); const marker = detail.data?.vehicle_condition?.review_return;
+    if (!result || result.source_entry_id !== marker?.source_entry_id || result.source_handover_id !== marker?.source_handover_id
+      || detail.data?.insurance_claim_id && detail.data.insurance_claim_id !== result.source_claim_id
+      || detail.data?.converted_claim_id && detail.data.converted_claim_id !== result.source_claim_id
+      || detail.data?.work_order_id && detail.data.work_order_id !== result.source_work_order_id
+      || detail.data?.converted_work_order_id && detail.data.converted_work_order_id !== result.source_work_order_id) throw new Error("REVIEW_LINK_UNVERIFIED");
+    return result;
+  }});
+  const receiptPermissions = useQuery({ queryKey: ["intake-receipt-permissions"], queryFn: getIntakeReceiptPermissions, enabled: !!id });
+  const receiptAccess = !!receiptPermissions.data && Object.values(receiptPermissions.data).some(Boolean);
+  const receipt = useQuery({ queryKey: ["vehicle-intake-receipts", id, detail.data?.intake_revision || 1], queryFn: () => getIntakeReceiptContext(id!), enabled: !!id && receiptAccess });
+  const issueMutation = useMutation({ mutationFn: () => issueVehicleEntry(id!, user?.id), onSuccess: row => { qc.setQueryData(queryKeys.vehicleEntries.detail(id), row); void qc.invalidateQueries({ queryKey: queryKeys.vehicleEntries.all }); toast.success(text("issued")); }, onError: (error: Error) => toast.error(error.message || text("issueError")) });
   const entry = detail.data;
 
   async function freshEntryHtml() {
@@ -83,288 +74,94 @@ export default function VehicleEntryDetail() {
     const source = await getVehicleEntryPrintSource(refreshed.data);
     return { html: buildVehicleEntryHtml(source), entry: source };
   }
-
   async function printEntry() {
-    if (!entry || printing) return;
-    setPrinting(true);
-    try {
-      const fresh = await freshEntryHtml();
-      await openAndPrintWindow(fresh.html);
-    } catch (error: any) {
-      toast.error(error?.message || t("vehicleEntry.pdfDownloadFailed"));
-    } finally {
-      setPrinting(false);
-    }
+    if (!entry || printing) return; setPrinting(true);
+    try { const fresh = await freshEntryHtml(); await openAndPrintWindow(fresh.html); }
+    catch (error: any) { toast.error(error?.message || t("vehicleEntry.pdfDownloadFailed")); } finally { setPrinting(false); }
   }
-
   async function previewEntry() {
     if (!entry || previewing) return;
-    // Reserve the user-initiated popup before awaiting the cloud read.
     const preview = window.open("", "_blank");
-    if (!preview) { toast.error(t("vehicleEntry.pdfDownloadFailed")); return; }
-    preview.opener = null;
-    setPreviewing(true);
-    try {
-      const fresh = await freshEntryHtml();
-      if (!preview.closed) openSanitizedPdfWindow(fresh.html, preview);
-    } catch (error: any) {
-      preview.close();
-      toast.error(error?.message || t("vehicleEntry.pdfDownloadFailed"));
-    } finally { setPreviewing(false); }
+    if (!preview) { toast.error(text("previewFailed")); return; }
+    preview.opener = null; setPreviewing(true);
+    try { const fresh = await freshEntryHtml(); if (!preview.closed) await openSanitizedPdfPreviewWindow(fresh.html, preview, fresh.entry.entry_number || "vehicle-entry"); }
+    catch (error: any) { preview.close(); toast.error(error?.message?.startsWith("PDF_PREVIEW_") ? text("previewFailed") : error?.message || text("previewFailed")); } finally { setPreviewing(false); }
   }
-
   async function downloadEntry() {
-    if (!entry || downloadingPdf) return;
-    setDownloadingPdf(true);
-    try {
-      // Identical fresh canonical data for preview, print and download.
-      const fresh = await freshEntryHtml();
-      await downloadSanitizedPdf(
-        fresh.html,
-        fresh.entry.entry_number || "vehicle-entry",
-      );
-    } catch (error: any) {
-      toast.error(error?.message || t("vehicleEntry.pdfDownloadFailed"));
-    } finally {
-      setDownloadingPdf(false);
-    }
+    if (!entry || downloadingPdf) return; setDownloadingPdf(true);
+    try { const fresh = await freshEntryHtml(); await downloadSanitizedPdf(fresh.html, fresh.entry.entry_number || "vehicle-entry"); }
+    catch (error: any) { toast.error(error?.message || t("vehicleEntry.pdfDownloadFailed")); } finally { setDownloadingPdf(false); }
   }
-
   async function printSticker() {
-    if (!entry || printingSticker) return;
-    setPrintingSticker(true);
-    try {
-      await printVehicleEntrySticker(entry, i18n.language.startsWith("ar") ? "ar" : "en");
-    } catch (error: any) {
-      toast.error(error?.message || t("vehicleEntry.stickerFailed"));
-    } finally {
-      setPrintingSticker(false);
-    }
+    if (!entry || printingSticker) return; setPrintingSticker(true);
+    try { await printVehicleEntrySticker(entry, english ? "en" : "ar"); }
+    catch (error: any) { toast.error(error?.message || t("vehicleEntry.stickerFailed")); } finally { setPrintingSticker(false); }
   }
-
-  if (detail.isLoading) {
-    return <div className="p-6 text-center text-muted-foreground">جاري تحميل استلام المركبة...</div>;
+  async function refreshSaved() {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: queryKeys.vehicleEntries.detail(id) }),
+      qc.invalidateQueries({ queryKey: ["vehicle_visit"] }),
+      qc.invalidateQueries({ queryKey: ["vehicle-visit"] }),
+    ]);
   }
+  if (detail.isLoading) return <div role="status" className="p-6 text-muted-foreground">{text("loading")}</div>;
+  if (detail.isError || !entry) return <div className="p-4 sm:p-6"><Card className="space-y-4 p-6 text-center"><p role="alert" className="text-destructive">{text("loadError")}</p><div className="flex justify-center gap-2"><Button variant="outline" className="min-h-11" onClick={() => navigate("/vehicle-entry")}>{text("back")}</Button><Button className="min-h-11" onClick={() => void detail.refetch()}>{text("retry")}</Button></div></Card></div>;
 
-  if (detail.isError || !entry) {
-    return (
-      <div className="p-6">
-        <Card className="p-6 text-center">
-          <p className="font-semibold text-destructive">تعذر تحميل استلام المركبة.</p>
-          <Button className="mt-4" variant="outline" onClick={() => navigate("/vehicle-entry")}>العودة للقائمة</Button>
-        </Card>
-      </div>
-    );
-  }
-
-  const customer = entry.customer || entry.customers || entry.customer_snapshot || {};
-  const vehicle = entry.vehicle || entry.vehicles || entry.vehicle_snapshot || {};
+  const customer = mergeRecordedSnapshot(entry.customer_snapshot, entry.customer || entry.customers);
+  const vehicle = mergeRecordedSnapshot(entry.vehicle_snapshot, entry.vehicle || entry.vehicles);
   const registeredVehicle = entry.vehicle;
   const portalOwnershipMismatch = registeredVehicle?.id === entry.vehicle_id
     && registeredVehicle?.customer_id !== undefined
     && !!entry.customer_id
     && registeredVehicle.customer_id !== entry.customer_id;
-  const insurance = entry.insurance_snapshot || {};
-  const deliveredBy = entry.delivered_by || entry.delivered_by_snapshot || {};
-  const damageMarks = entry.damage_marks || entry.vehicle_entry_damage_marks || [];
-  const signatures = currentVehicleEntrySignatures(entry);
-  const auditLogs = entry.vehicle_entry_audit_logs || [];
-  const presence = getVehicleEntryPresence(entry);
-  const purpose = getVehicleEntryVisitPurpose(entry);
-  const statusKey = vehicleEntryStatusKey(entry.status);
-  const engineerClaimId = persistedEntryClaimId(entry);
-
-  return (
-    <div className="p-6 space-y-5 max-w-7xl mx-auto" dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"}>
-      <VehicleIntakeReceiptPanel entryId={entry.id} revision={entry.intake_revision || 1} />
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" onClick={() => navigate("/vehicle-entry")}><ArrowRight size={18} /></Button>
-          <div>
-            <h1 className="text-2xl font-bold">استلام مركبة {entry.entry_number}</h1>
-            <p className="text-sm text-muted-foreground">Vehicle Entry & Receipt</p>
-          </div>
-          <Badge variant={entry.status === "Issued" ? "default" : "secondary"}>{statusKey ? t(`vehicleEntry.statuses.${statusKey}`) : entry.status}</Badge>
-          <Badge variant="outline">{t(presence === "in_workshop" ? "vehicleEntry.workshopTab" : presence === "with_customer" ? "vehicleEntry.customerTab" : "vehicleEntry.reviewLocation")}</Badge>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={previewing} onClick={previewEntry} className="gap-2"><FileText size={16} /> معاينة</Button>
-          <Button variant="outline" disabled={printing} onClick={printEntry} className="gap-2"><Printer size={16} /> طباعة</Button>
-          <Button variant="outline" disabled={downloadingPdf} onClick={() => void downloadEntry()} className="gap-2">
-            {downloadingPdf ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-            {t("vehicleEntry.downloadPdf")}
-          </Button>
-          {presence === "in_workshop" && (purpose === "workshop" || entry.work_order_id || entry.converted_work_order_id) &&
-            <Button variant="outline" disabled={printingSticker} onClick={() => void printSticker()} className="gap-2">
-              {printingSticker ? <Loader2 size={16} className="animate-spin" /> : <QrCode size={16} />}
-              {t("vehicleEntry.printSticker")}
-            </Button>}
-          {entry.status === "Draft" && (
-            <Button variant="outline" disabled={issueMutation.isPending} onClick={() => issueMutation.mutate()} className="gap-2">
-              <ShieldCheck size={16} /> إصدار
-            </Button>
-          )}
-          {hasRole("admin", "manager", "insurance", "supervisor", "technician") && <Button variant="outline" onClick={() => navigate(`/vehicle-entry/${entry.id}/technical-declaration`)} className="gap-2"><ClipboardList size={16} /> {i18n.language.startsWith("ar") ? "الإقرار الفني للمركبة" : "Vehicle Technical Declaration"}</Button>}
-          {canEmailEngineer && <div className="min-w-0"><Button variant="outline" disabled={!engineerClaimId} onClick={() => setShowEngineerEmail(true)} className="min-h-11 gap-2 whitespace-normal"><Mail size={16} className="shrink-0" />{english ? "Engineer email templates" : "نماذج إرسال المهندس"}</Button>{!engineerClaimId && <p className="mt-1 text-xs text-muted-foreground">{english ? "A single saved claim must be linked to this visit first." : "يجب ربط هذه الزيارة بمطالبة محفوظة واحدة أولًا."}</p>}</div>}
-          <Button onClick={() => navigate(`/vehicle-entry/${entry.id}/edit`)} className="gap-2"><Edit size={16} /> تعديل</Button>
-        </div>
+  const insurance = entry.insurance_snapshot || {}; const deliveredBy = entry.delivered_by || entry.delivered_by_snapshot || {};
+  const presence = getVehicleEntryPresence(visit.data?.entry || entry); const purpose = getVehicleEntryVisitPurpose(entry);
+  const statusKey = vehicleEntryStatusKey(entry.status); const engineerClaimId = persistedEntryClaimId(entry);
+  const linkedEntry = visit.data?.entry || entry; const candidateOrder = linkedEntry.work_order || linkedEntry.converted_work_order;
+  const order = hasConfirmedVehicleEntryWorkOrderLink(linkedEntry, candidateOrder) ? candidateOrder : null;
+  const orderReference = order ? { id: order.id, number: order.order_number } : reviewContext.data?.source_work_order_id ? { id: reviewContext.data.source_work_order_id, number: reviewContext.data.source_work_order_number } : null;
+  const linkedClaimId = engineerClaimId || reviewContext.data?.source_claim_id;
+  const currentReceipt = receipt.data?.receipts.find(row => row.revision === (entry.intake_revision || 1));
+  const signer = currentVehicleEntrySignatures(entry).find((row: any) => row.signature_role === "delivered_by");
+  const plate = [vehicle.plate_number, vehicle.plate_letters].filter(Boolean).join(" / ");
+  const vehicleName = [vehicle.make || vehicle.brand, vehicle.model, vehicle.year].filter(Boolean).join(" ");
+  const locationLabel = text(presence === "in_workshop" ? "workshop" : presence === "with_customer" ? "customerLocation" : "reviewLocation");
+  const arrival = isVehicleVisitAwaitingArrival(linkedEntry) ? text("prepared") : entry.vehicle_condition?.arrival_time_precision === "date_only" ? `${entry.arrival_date || "—"} · ${vehicleEntryArrivalTime(entry)}` : fmtDateTime(entry.arrival_at || (entry.arrival_date ? `${entry.arrival_date}T${String(entry.arrival_time || "00:00").slice(0, 5)}:00+04:00` : null));
+  const tabs = ["summary", "condition", "media", "operations", "messages", "history"];
+  return <div className="mx-auto max-w-7xl space-y-4 p-3 pb-28 sm:p-6 sm:pb-28" dir={english ? "ltr" : "rtl"}>
+    <header className="space-y-4 rounded-2xl border border-primary/20 bg-card p-4 shadow-sm sm:p-5">
+      <div className="flex items-center justify-between gap-3"><Button variant="ghost" className="min-h-11 gap-2 px-2 text-muted-foreground" onClick={() => navigate("/vehicle-entry")}><ArrowRight className={`h-4 w-4 ${english ? "rotate-180" : ""}`} />{text("back")}</Button><span className="text-xs text-muted-foreground">{text("title")}</span></div>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 space-y-2"><div className="flex flex-wrap items-center gap-2"><h1 dir="ltr" className="break-words text-2xl font-bold tracking-wide sm:text-3xl">{plate || text("unknown")}</h1><Badge variant={entry.status === "Issued" ? "default" : "secondary"}>{statusKey ? t(`vehicleEntry.statuses.${statusKey}`) : entry.status}</Badge></div><p className="text-base font-medium">{vehicleName || text("unknown")}</p><div className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className="font-medium">{customer.name || text("unknown")}</span>{customer.phone && <a className="min-h-11 content-center text-sm text-primary underline-offset-4 hover:underline" dir="ltr" href={`tel:${customer.phone}`}>{customer.phone}</a>}{canCommunicate && <Button className="min-h-11 gap-2 bg-emerald-700 text-white hover:bg-emerald-800" onClick={() => setMessagesOpen(true)}><MessageCircle className="h-4 w-4" />{text("whatsapp")}</Button>}</div></div>
+        <div className="flex w-full gap-2 sm:w-auto"><Button variant="outline" className="min-h-11 flex-1 gap-2 sm:flex-none" disabled={previewing} onClick={() => void previewEntry()}>{previewing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}{text("preview")}</Button><DropdownMenu dir={english ? "ltr" : "rtl"}><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 flex-1 gap-2 sm:flex-none"><ClipboardList className="h-4 w-4" />{text("documents")}<ChevronDown className="h-4 w-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="max-w-[calc(100vw-24px)] [&_[role=menuitem]]:min-h-11">
+          <DropdownMenuItem disabled={printing} onSelect={() => void printEntry()}><Printer className="me-2 h-4 w-4" />{text("print")}</DropdownMenuItem>
+          <DropdownMenuItem disabled={downloadingPdf} onSelect={() => void downloadEntry()}><Download className="me-2 h-4 w-4" />{t("vehicleEntry.downloadPdf")}</DropdownMenuItem>
+          {presence === "in_workshop" && (purpose === "workshop" || order) && <DropdownMenuItem disabled={printingSticker} onSelect={() => void printSticker()}><QrCode className="me-2 h-4 w-4" />{t("vehicleEntry.printSticker")}</DropdownMenuItem>}
+          <DropdownMenuItem onSelect={() => setTab("media")}><ShieldCheck className="me-2 h-4 w-4" />{text("receipt")}</DropdownMenuItem><DropdownMenuSeparator />
+          {hasRole("admin", "manager", "insurance", "supervisor", "technician") && <DropdownMenuItem onSelect={() => navigate(`/vehicle-entry/${entry.id}/technical-declaration`)}><ClipboardList className="me-2 h-4 w-4" />{text("technical")}</DropdownMenuItem>}
+          {canCommunicate && <DropdownMenuItem disabled={!engineerClaimId} onSelect={() => setShowEngineerEmail(true)}><Mail className="me-2 h-4 w-4" />{text("engineer")}</DropdownMenuItem>}
+          <DropdownMenuItem onSelect={() => navigate(`/vehicle-entry/${entry.id}/edit`)}><Edit className="me-2 h-4 w-4" />{text("edit")}</DropdownMenuItem>
+          {entry.status === "Draft" && <DropdownMenuItem disabled={issueMutation.isPending} onSelect={() => issueMutation.mutate()}><ShieldCheck className="me-2 h-4 w-4" />{text("issue")}</DropdownMenuItem>}
+        </DropdownMenuContent></DropdownMenu></div>
       </div>
-
-      {canEmailEngineer && engineerClaimId && <ClaimEngineerEmailDialog open={showEngineerEmail} onOpenChange={setShowEngineerEmail} claimId={engineerClaimId} entryId={entry.id} allowOwnerTest={hasRole("admin")} />}
-
-      {presence === "needs_review" && <Card className="border-warning/50 p-4 text-sm text-warning">{t("vehicleEntry.reviewDescription")}</Card>}
-      {purpose === "inspection" && presence === "in_workshop" && <Card className="border-info/40 bg-info/5 p-4 text-sm">{t("vehicleEntry.inspectionNextStep")}</Card>}
-
-      <VehicleVisitControlPanel entryId={entry.id} />
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <Card className="p-4 space-y-3">
-          {cardTitle("بيانات الاستلام", "Receipt Details")}
-          <Info label="رقم الاستلام" value={entry.entry_number} />
-          <Info label="تاريخ ووقت الوصول" value={entry.vehicle_condition?.arrival_time_precision === "date_only" ? `${entry.arrival_date} — ${vehicleEntryArrivalTime(entry)}` : fmtDateTime(entry.arrival_at || `${entry.arrival_date}T${String(entry.arrival_time || "00:00").slice(0, 5)}:00`)} />
-          <Info label="طريقة الوصول" value={entry.arrival_method} />
-          <Info label={t("vehicleEntry.purpose")} value={t(purpose === "inspection" ? "vehicleEntry.inspectionPurpose" : purpose === "workshop" ? "vehicleEntry.workshopPurpose" : "vehicleEntry.unknownPurpose")} />
-          <Info label={t("vehicleEntry.location")} value={t(presence === "in_workshop" ? "vehicleEntry.workshopTab" : presence === "with_customer" ? "vehicleEntry.customerTab" : "vehicleEntry.reviewLocation")} />
-          {presence === "in_workshop" && entry.vehicle_location_bay && <Info label="Bay" value={entry.vehicle_location_bay} />}
-        </Card>
-        <Card className="p-4 space-y-3">
-          {cardTitle("العميل", "Customer")}
-          <Info label="الاسم" value={customer.name || entry.customer_snapshot?.name} />
-          <Info label="الهاتف" value={customer.phone || entry.customer_snapshot?.phone} />
-          <Info label="الكود" value={customer.customer_code || "—"} />
-          <Info label={english ? "Vehicle intake signer" : "مُسلّم المركبة"} value={deliveredBy.full_name} />
-          <Info label={english ? "Intake signer ID number" : "رقم هوية مُسلّم المركبة"} value={deliveredBy.id_number} />
-        </Card>
-        <Card className="p-4 space-y-3">
-          {cardTitle("المركبة", "Vehicle")}
-          <Info label="اللوحة" value={[vehicle.plate_letters || entry.vehicle_snapshot?.plate_letters, vehicle.plate_number || entry.vehicle_snapshot?.plate_number].filter(Boolean).join(" ")} />
-          <Info label="المركبة" value={[vehicle.make || entry.vehicle_snapshot?.make, vehicle.model || entry.vehicle_snapshot?.model, vehicle.year || entry.vehicle_snapshot?.year].filter(Boolean).join(" ")} />
-          <Info label="VIN" value={vehicle.vin || entry.vehicle_snapshot?.vin || "—"} />
-          <Info label="اللون" value={vehicle.color || entry.vehicle_snapshot?.color || "—"} />
-        </Card>
-      </div>
-
-      <Card className="p-4 space-y-3">
-        {cardTitle("بيانات التأمين", "Insurance")}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <Info label="شركة التأمين" value={insurance.company_name || insurance.insurance_company_name || entry.insurance_company?.name || "—"} />
-          <Info label="رقم المطالبة" value={insurance.claim_number || "—"} />
-          <Info label="رقم الوثيقة" value={insurance.policy_number || "—"} />
-        </div>
-      </Card>
-
-      <Card className="p-4 space-y-3">
-        {cardTitle("حالة المركبة والأضرار", "Condition & Damage")}
-        <DamageMapPreview marks={damageMarks} />
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Info label={i18n.language.startsWith("en") ? "Running condition" : "حالة التشغيل"} value={vehicleRunningStatusLabel(entry.vehicle_condition?.running_status || entry.condition_snapshot?.running_status, i18n.language)} />
-          <Info label="حالة المركبة" value={entry.vehicle_condition?.condition_description || entry.condition_snapshot?.condition_description || "—"} />
-          <Info label="الأضرار الظاهرة" value={entry.vehicle_condition?.visible_damage || entry.condition_snapshot?.visible_damage || "—"} />
-          <Info label="سبب الضرر/الحادث" value={entry.vehicle_condition?.incident_description || entry.condition_snapshot?.incident_description || "—"} />
-          <Info label="ملاحظات" value={entry.notes || "—"} />
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm border-collapse">
-            <thead className="bg-muted">
-              <tr>
-                <th className="p-2 text-right">#</th>
-                <th className="p-2 text-right">الجزء</th>
-                <th className="p-2 text-right">نوع الضرر</th>
-                <th className="p-2 text-right">الوصف</th>
-                <th className="p-2 text-right">الإجراء المتوقع</th>
-              </tr>
-            </thead>
-            <tbody>
-              {damageMarks.length === 0 ? (
-                <tr><td className="p-4 text-center text-muted-foreground" colSpan={5}>لا توجد أضرار مفصلة.</td></tr>
-              ) : damageMarks.map((mark: any) => (
-                <tr key={mark.id} className="border-b">
-                  <td className="p-2">{mark.mark_number}</td>
-                  <td className="p-2">{mark.vehicle_part || "—"}</td>
-                  <td className="p-2">{mark.damage_type || "—"}</td>
-                  <td className="p-2">{mark.description || "—"}</td>
-                  <td className="p-2">{mark.expected_action || "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-
-      <Card className="p-4 space-y-3">
-        <VehicleVisitAttachments entryId={entry.id} />
-      </Card>
-
-      <Card className="p-4 space-y-3">
-        {cardTitle("الإقرار والتوقيعات", "Declaration & Signatures")}
-        <p className="mb-3 text-sm text-muted-foreground">{t("vehicleEntry.paperSignatureOption")}</p>
-        <p className="text-sm leading-7 text-muted-foreground">{entry.declaration_ar || "—"}</p>
-        {entry.declaration_en && <p className="text-sm leading-7 text-muted-foreground" dir="ltr">{entry.declaration_en}</p>}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-center">
-          <SignatureBox label={english ? "Receiving employee signature" : "توقيع المستلم"} signature={signatures.find((s: any) => s.signature_role === "receiver")} />
-          <SignatureBox label={english ? "Vehicle intake signer signature" : "توقيع العميل/المسلم"} signature={signatures.find((s: any) => s.signature_role === "delivered_by")} />
-          <SignatureBox label="ختم الورشة" />
-        </div>
-        <VehicleCustomerPortalPanel entryId={entry.id} customerPhone={customer.phone} ownershipMismatch={portalOwnershipMismatch}/>
-
-      </Card>
-
-      <Card className="p-4 space-y-3">
-        {cardTitle("السجل الزمني / التدقيق", "Timeline / Audit")}
-        {auditLogs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">لا توجد أحداث مسجلة بعد.</p>
-        ) : (
-          <div className="space-y-2">
-            {auditLogs.map((log: any) => (
-              <div key={log.id} className="rounded-lg border border-border p-3 text-sm">
-                <div className="flex justify-between gap-2">
-                  <span className="font-semibold">{log.action}</span>
-                  <span className="text-xs text-muted-foreground">{fmtDateTime(log.created_at)}</span>
-                </div>
-                {log.reason && <div className="text-muted-foreground mt-1">{log.reason}</div>}
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-    </div>
-  );
-}
-
-function Info({ label, value }: { label: string; value?: React.ReactNode }) {
-  return (
-    <div className="rounded-lg border border-border p-3">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <div className="mt-1 font-semibold break-words">{value || "—"}</div>
-    </div>
-  );
-}
-
-function SignatureBox({ label, signature }: { label: string; signature?: any }) {
-  return (
-    <div className="rounded-xl border border-dashed border-border p-4 min-h-28 flex flex-col items-center justify-end">
-      <div className="h-14 w-full flex items-center justify-center">
-        {signature?.signature_data_url && <img src={signature.signature_data_url} alt={label} className="max-h-14 max-w-full object-contain" />}
-      </div>
-      <div className="w-4/5 border-t border-foreground/60 pt-2 text-sm">{label}</div>
-    </div>
-  );
-}
-
-function DamageMapPreview({ marks }: { marks: any[] }) {
-  if (!marks.some((mark) => mark.x != null && mark.y != null)) return null;
-  return (
-    <div className="relative mx-auto aspect-[944/1676] w-full max-w-[230px] overflow-hidden rounded-xl border-2 border-dashed border-primary/40 bg-white">
-      <img src="/assets/vehicle-damage-map.png" alt="خريطة أضرار المركبة" className="absolute inset-0 h-full w-full object-contain" />
-      {marks.filter((mark) => mark.x != null && mark.y != null).map((mark) => (
-        <div
-          key={`${mark.mark_number}-${mark.x}-${mark.y}`}
-          className="absolute flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-destructive text-xs font-bold text-destructive-foreground"
-          style={{ left: `${mark.x}%`, top: `${mark.y}%` }}
-        >
-          {mark.mark_number}
-        </div>
-      ))}
-    </div>
-  );
+      <dl className="grid grid-cols-2 gap-x-4 border-t pt-2 sm:grid-cols-4"><VisitField label={text("visitNumber")} value={entry.entry_number} /><VisitField label={text("arrival")} value={arrival} /><VisitField label={text("location")} value={<Badge variant="outline">{locationLabel}</Badge>} /><VisitField label={text("stage")} value={visit.data ? t(`vehicleVisit.${visit.data.stage}`) : visit.isError ? text("reviewLocation") : text("loading")} /></dl>
+      <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs"><Badge variant="outline">{text("revision", { revision: entry.intake_revision || 1 })}</Badge><Badge variant="outline">{text(signer ? "signed" : "unsigned")}</Badge><button type="button" className="min-h-11 text-start text-primary underline-offset-4 hover:underline" onClick={() => setTab("media")}>{text("receipt")} · {currentReceipt ? `${currentReceipt.receipt_number} · ${text(`receipt_${currentReceipt.status}`)}` : receipt.isError || receiptPermissions.isError ? text("receiptUnavailable") : !receiptAccess ? text("unknown") : receipt.isPending ? text("loading") : text("receiptNone")}</button></div>
+    </header>
+    {canCommunicate && <VehicleCustomerMessageCenter entryId={entry.id} open={messagesOpen} onOpenChange={setMessagesOpen} />}
+    {canCommunicate && engineerClaimId && <ClaimEngineerEmailDialog open={showEngineerEmail} onOpenChange={setShowEngineerEmail} claimId={engineerClaimId} entryId={entry.id} allowOwnerTest={hasRole("admin")} />}
+    {presence === "needs_review" && <p role="status" className="rounded-xl border border-warning/40 bg-warning/5 p-3 text-sm">{t("vehicleEntry.reviewDescription")}</p>}
+    {purpose === "inspection" && presence === "in_workshop" && <p className="rounded-xl border border-info/30 bg-info/5 p-3 text-sm">{t("vehicleEntry.inspectionNextStep")}</p>}
+    <VehicleVisitControlPanel entryId={entry.id} presentation="workspace" />
+    {(visit.isError || reviewContext.isError) && <p role="alert" className="rounded-xl border border-destructive/30 p-4 text-sm">{text("linkUnverified")} <Button variant="outline" className="min-h-11" onClick={() => { void visit.refetch(); if (isVehicleReviewVisit(entry)) void reviewContext.refetch(); }}>{text("retry")}</Button></p>}
+    {!orderReference && visit.isSuccess && (!isVehicleReviewVisit(entry) || reviewContext.isSuccess) && <aside className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/5 p-4"><div className="max-w-3xl space-y-1"><p className="text-sm font-semibold">{text("noOrder")}</p><p className="text-sm leading-6 text-muted-foreground">{text("noOrderHint")}</p></div>{linkedClaimId && <Button variant="outline" className="min-h-11 gap-2" onClick={() => navigate(`/insurance/claims/${linkedClaimId}`)}>{text("openClaim")}<ExternalLink className="h-4 w-4" /></Button>}</aside>}
+    <Tabs value={tab} onValueChange={setTab} dir={english ? "ltr" : "rtl"} className="space-y-4"><TabsList aria-label={text("title")} className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1 sm:grid-cols-3 xl:grid-cols-6">{tabs.map(key => <TabsTrigger key={key} value={key} className="min-h-11 whitespace-normal px-2 py-2 text-sm">{text(key)}</TabsTrigger>)}</TabsList>
+      <TabsContent value="summary" className="space-y-4"><Card className="space-y-4 p-4 sm:p-5"><h2 className="text-lg font-semibold">{text("intakeFacts")}</h2><dl className="grid gap-x-6 sm:grid-cols-2 lg:grid-cols-3"><VisitField label={text("customer")} value={customer.name} /><VisitField label={text("phone")} value={customer.phone} /><VisitField label={text("signer")} value={deliveredBy.full_name} /><VisitField label={text("signerId")} value={deliveredBy.id_number} /><VisitField label={text("vin")} value={vehicle.vin || vehicle.vin_number} /><VisitField label={text("color")} value={visitRecordedValue(vehicle.color, english)} /><VisitField label={text("arrivalMethod")} value={visitRecordedValue(entry.arrival_method, english)} /><VisitField label={text("purpose")} value={t(purpose === "inspection" ? "vehicleEntry.inspectionPurpose" : purpose === "workshop" ? "vehicleEntry.workshopPurpose" : "vehicleEntry.unknownPurpose")} /><VisitField label={text("bay")} value={entry.vehicle_location_bay} /></dl><div className="border-t pt-4"><h3 className="font-semibold">{text("insurance")}</h3><dl className="grid gap-x-6 sm:grid-cols-2 lg:grid-cols-4"><VisitField label={text("insurer")} value={insurance.company_name || insurance.insurance_company_name || entry.insurance_company?.name} /><VisitField label={text("claim")} value={linkedClaimId ? <button className="min-h-11 text-start text-primary underline" onClick={() => navigate(`/insurance/claims/${linkedClaimId}`)}>{linkedEntry.claim?.claim_number || reviewContext.data?.source_claim_number || insurance.claim_number || text("openClaim")}</button> : insurance.claim_number} /><VisitField label={text("order")} value={orderReference ? <button className="min-h-11 text-start text-primary underline" onClick={() => navigate(`/work-orders/${orderReference.id}`)}>{orderReference.number || text("openOrder")}</button> : undefined} /><VisitField label={text("policy")} value={insurance.policy_number} /></dl></div></Card><VehicleVisitNotes entryId={entry.id} /></TabsContent>
+      <TabsContent value="condition"><VehicleVisitCondition entry={entry} /></TabsContent>
+      <TabsContent value="media" className="space-y-4"><VehicleVisitAttachments entryId={entry.id} /><VehicleIntakeReceiptPanel entryId={entry.id} revision={entry.intake_revision || 1} /><VehicleVisitSavedSignatures entry={entry} /></TabsContent>
+      <TabsContent value="operations"><VehicleVisitPartsExpenses entryId={entry.id} /></TabsContent>
+      <TabsContent value="messages"><VehicleCustomerPortalPanel entryId={entry.id} showMessageButton={false} ownershipMismatch={portalOwnershipMismatch} /></TabsContent>
+      <TabsContent value="history"><Card className="space-y-4 p-4 sm:p-5"><h2 className="text-lg font-semibold">{text("history")}</h2>{!entry.vehicle_entry_audit_logs?.length ? <p className="text-sm text-muted-foreground">{text("noHistory")}</p> : <ol className="space-y-3">{entry.vehicle_entry_audit_logs.map((log: any) => <li key={log.id} className="space-y-1 border-s-2 border-primary/30 py-2 ps-4"><div className="flex flex-wrap justify-between gap-2 text-sm"><span className="font-medium">{log.action === "vehicle_visit.staff_note_added" ? text("noteAdded") : t(`vehicleVisit.audit.${log.action}`, { defaultValue: String(log.action).replaceAll("_", " ").replaceAll(".", " · ") })}</span><time className="text-xs text-muted-foreground">{fmtDateTime(log.created_at)}</time></div>{log.action === "vehicle_visit.staff_note_added" && typeof log.new_value?.body === "string" && <p className="whitespace-pre-wrap break-words text-sm">{log.new_value.body}</p>}{log.reason && <p className="break-words text-sm leading-6 text-muted-foreground">{log.reason}</p>}</li>)}</ol>}</Card></TabsContent>
+    </Tabs>
+    <VehicleVisitQuickAdd entryId={entry.id} onSaved={refreshSaved} />
+  </div>;
 }

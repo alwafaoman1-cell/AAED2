@@ -766,6 +766,14 @@ function fileExt(file: File) {
   return (fromName || fromMime || "bin").replace(/[^a-z0-9]/gi, "").toLowerCase();
 }
 
+export interface VehicleEntryUploadProgress {
+  fileIndex: number;
+  fileName: string;
+  totalFiles: number;
+  completedFiles: number;
+  phase: "preparing" | "uploading" | "verifying" | "confirmed" | "error";
+}
+
 export async function uploadVehicleEntryFiles(args: {
   entryId: string;
   files: File[];
@@ -773,35 +781,102 @@ export async function uploadVehicleEntryFiles(args: {
   category?: string;
   notes?: string;
   uploadedBy?: string | null;
+  /** Retain this UUID when retrying a partial upload. Never overwrite a stored object. */
+  operationId?: string;
+  onProgress?: (progress: VehicleEntryUploadProgress) => void;
 }) {
   const tenantId = await getCurrentTenantId();
   if (!tenantId) throw new Error("تعذر تحديد الورشة الحالية");
-  const entry = await getVehicleEntry(args.entryId);
-  if (!entry) throw new Error("نموذج الدخول غير موجود");
+  if (args.operationId && !isUuid(args.operationId)) throw new Error("VEHICLE_ENTRY_UPLOAD_INVALID_OPERATION");
+  const entry = await getVehicleEntry(args.entryId, { includeAttachments: false });
+  if (!entry || entry.tenant_id !== tenantId) throw new Error("نموذج الدخول غير موجود");
   if (!entry.vehicle_id) throw new Error("يجب ربط المركبة قبل رفع الصور أو المستندات");
   if (!args.files.length) return [];
 
+  const assertScope = async () => {
+    if (await getCurrentTenantId() !== tenantId) throw new Error("VEHICLE_ENTRY_UPLOAD_STALE_SESSION");
+    if (!args.operationId) return;
+    const auth = await supabase.auth.getUser();
+    if (auth.error || !auth.data.user || auth.data.user.id !== args.uploadedBy) throw new Error("VEHICLE_ENTRY_UPLOAD_STALE_SESSION");
+    const profile = await supabase.from("profiles").select("user_id,tenant_id,account_status,disabled_at")
+      .eq("user_id", auth.data.user.id).maybeSingle();
+    if (profile.error) throw profile.error;
+    if (!profile.data || profile.data.user_id !== auth.data.user.id || profile.data.tenant_id !== tenantId
+      || profile.data.account_status !== "active" || profile.data.disabled_at != null) throw new Error("VEHICLE_ENTRY_UPLOAD_STALE_SESSION");
+  };
+  await assertScope();
+  let claimId = entry.insurance_claim_id || entry.converted_claim_id || null;
+  let workOrderId = entry.work_order_id || entry.converted_work_order_id || null;
+  if (entry.vehicle_condition?.review_return?.source_handover_id) {
+    const { getReviewVisitContext } = await import("@/lib/vehicleReviewVisit");
+    const review = await getReviewVisitContext(args.entryId);
+    if (!review || review.source_entry_id !== entry.vehicle_condition.review_return.source_entry_id
+      || review.source_handover_id !== entry.vehicle_condition.review_return.source_handover_id
+      || claimId && claimId !== review.source_claim_id || workOrderId && workOrderId !== review.source_work_order_id) {
+      throw new Error("VEHICLE_ENTRY_UPLOAD_REVIEW_LINK_CONFLICT");
+    }
+    const source = await getVehicleEntry(review.source_entry_id, { includeAttachments: false });
+    if (!source || source.tenant_id !== tenantId || source.vehicle_id !== entry.vehicle_id || source.customer_id !== entry.customer_id
+      || (source.insurance_claim_id || source.converted_claim_id || null) !== review.source_claim_id
+      || (source.work_order_id || source.converted_work_order_id || null) !== review.source_work_order_id) {
+      throw new Error("VEHICLE_ENTRY_UPLOAD_REVIEW_LINK_CONFLICT");
+    }
+    claimId = review.source_claim_id;
+    workOrderId = review.source_work_order_id;
+  }
+
   const bucket = "insurance-docs";
   const uploaded: any[] = [];
-  for (const file of args.files) {
+  const digest = async (blob: Blob) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())))
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+  for (const [fileIndex, file] of args.files.entries()) {
+    const progress = (phase: VehicleEntryUploadProgress["phase"]) => args.onProgress?.({ fileIndex, fileName: file.name,
+      totalFiles: args.files.length, completedFiles: phase === "confirmed" ? fileIndex + 1 : fileIndex, phase });
+    progress("preparing");
+    try {
+    await assertScope();
     const isImage = file.type.startsWith("image/");
     const mediaType = args.kind === "document" || !isImage ? "document" : "image";
     const ext = fileExt(file);
     const safeName = file.name.replace(/[^\p{L}\p{N}_. -]/gu, "_").slice(0, 100);
-    const path = `${tenantId}/vehicle-entry/${args.entryId}/${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`;
-    const { error: uploadError } = await supabase.storage.from(bucket).upload(path, file, {
-      upsert: false,
-      contentType: file.type || "application/octet-stream",
-    });
-    if (uploadError) throw uploadError;
-    const { data: media, error: mediaError } = await supabase
+    const hash = args.operationId ? await digest(file) : null;
+    const path = `${tenantId}/vehicle-entry/${args.entryId}/${args.operationId ? `${args.operationId}-${hash}` : `${Date.now()}-${Math.random().toString(16).slice(2)}`}.${ext}`;
+    const readMedia = async () => {
+      const result = await supabase.from("vehicle_media" as any).select("*").eq("tenant_id", tenantId)
+        .eq("storage_bucket", bucket).eq("storage_path", path).maybeSingle();
+      if (result.error) throw result.error;
+      return result.data as any;
+    };
+    let media = args.operationId ? await readMedia() : null;
+    const matches = (row: any) => row?.id && row.tenant_id === tenantId && row.vehicle_entry_id === args.entryId
+      && row.vehicle_id === entry.vehicle_id && row.storage_bucket === bucket && row.storage_path === path && !row.deleted_at
+      && (row.claim_id || null) === claimId && (row.work_order_id || null) === workOrderId
+      && row.media_type === mediaType && row.category === (args.category || args.kind) && Number(row.file_size) === file.size
+      && row.mime_type === (file.type || null) && (row.caption || "") === (args.notes || "");
+    if (media && !matches(media)) throw new Error("VEHICLE_ENTRY_UPLOAD_RETRY_CONFLICT");
+    if (!media) {
+      progress("uploading");
+      const { error: uploadError } = await supabase.storage.from(bucket).upload(path, file, {
+        upsert: false,
+        contentType: file.type || "application/octet-stream",
+      });
+      if (uploadError) {
+        // Storage may have committed before the media INSERT failed. A retry
+        // verifies the existing bytes, rather than overwriting or creating a new path.
+        const duplicate = String(uploadError.statusCode) === "409" || /already exists|duplicate/i.test(uploadError.message);
+        if (!args.operationId || !duplicate) throw uploadError;
+        const stored = await supabase.storage.from(bucket).download(path);
+        if (stored.error || !stored.data || await digest(stored.data) !== hash) throw uploadError;
+      }
+      progress("verifying");
+      const result = await supabase
       .from("vehicle_media" as any)
       .upsert({
         tenant_id: tenantId,
         vehicle_entry_id: args.entryId,
         vehicle_id: entry.vehicle_id,
-        claim_id: entry.insurance_claim_id || entry.converted_claim_id || null,
-        work_order_id: entry.work_order_id || entry.converted_work_order_id || null,
+        claim_id: claimId,
+        work_order_id: workOrderId,
         storage_bucket: bucket,
         storage_path: path,
         // insurance-docs is private. A fresh signed URL is resolved by
@@ -820,10 +895,25 @@ export async function uploadVehicleEntryFiles(args: {
       } as any, { onConflict: "tenant_id,storage_bucket,storage_path" })
       .select("*")
       .single();
-    if (mediaError) throw mediaError;
+      if (result.error) throw result.error;
+      media = result.data;
+    }
+    progress("verifying");
+    const confirmed = await readMedia();
+    if (!matches(confirmed) || confirmed.id !== media?.id) throw new Error("VEHICLE_ENTRY_UPLOAD_NOT_CONFIRMED");
+    media = confirmed;
 
     if (mediaType === "document") {
-      const { error: docError } = await supabase.from("vehicle_entry_documents" as any).insert({
+      const readDocument = async () => {
+        const result = await supabase.from("vehicle_entry_documents" as any).select("id,vehicle_entry_id,vehicle_media_id,deleted_at")
+          .eq("tenant_id", tenantId).eq("vehicle_entry_id", args.entryId).eq("vehicle_media_id", media.id).maybeSingle();
+        if (result.error) throw result.error;
+        return result.data as any;
+      };
+      const previous = await readDocument();
+      if (previous?.deleted_at) throw new Error("VEHICLE_ENTRY_UPLOAD_RETRY_CONFLICT");
+      if (!previous) {
+        const { error: docError } = await supabase.from("vehicle_entry_documents" as any).insert({
         tenant_id: tenantId,
         vehicle_entry_id: args.entryId,
         vehicle_media_id: (media as any).id,
@@ -832,9 +922,20 @@ export async function uploadVehicleEntryFiles(args: {
         notes: args.notes || null,
         uploaded_by: args.uploadedBy || null,
       } as any);
-      if (docError) throw docError;
+        if (docError) throw docError;
+      }
+      const document = await readDocument();
+      if (!document?.id || document.deleted_at || document.vehicle_entry_id !== args.entryId || document.vehicle_media_id !== media.id) {
+        throw new Error("VEHICLE_ENTRY_UPLOAD_NOT_CONFIRMED");
+      }
     }
-    uploaded.push(media);
+    await assertScope();
+    if (!uploaded.some(row => row.id === media.id)) uploaded.push(media);
+    progress("confirmed");
+    } catch (error) {
+      progress("error");
+      throw error;
+    }
   }
 
   await insertVehicleEntryAudit({
@@ -1370,7 +1471,7 @@ export function buildVehicleEntryHtml(entry: any, language: "ar" | "en" = (i18n.
     .damage-dot{position:absolute;z-index:2;display:flex;align-items:center;justify-content:center;width:4.6mm;height:4.6mm;border-radius:50%;font-size:6px;font-weight:800;background:#fff;border:1.2px solid #ef4444;color:#ef4444;transform:translate(-50%,-50%)}.dot-1{border-color:#f59e0b;color:#b45309}.dot-2{border-color:#22c55e;color:#15803d}.dot-3{border-color:#2563eb;color:#1d4ed8}.legend{display:flex;gap:1mm;justify-content:center;font-size:6px;margin-top:.5mm}.legend span{display:inline-flex;align-items:center;gap:.5mm}.legend i{width:3mm;height:3mm;border-radius:50%;border:1px solid currentColor;display:inline-block}
     .damage-table{margin:0}.damage-table th{background:#f8fafc;font-size:8.5px}.damage-table td{font-size:9px;height:7.5mm}.lower{display:grid;grid-template-columns:minmax(0,27fr) minmax(0,37fr) minmax(0,36fr);gap:1.3mm;margin-top:1.5mm}.contents-table{width:100%;border-collapse:collapse;table-layout:fixed}.contents-table td{border:1px solid #cbd5e1;padding:1mm;text-align:center;font-size:8.5px}.check{font-size:11px;color:#15803d;font-weight:900}
     .photos{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1mm;padding:1mm}.photo-cell{height:18mm;border:1px solid #d6dde7;text-align:center;overflow:hidden;background:#f8fafc}.photo-title{font-size:7.5px;min-height:4mm;line-height:1.2;background:#fff;padding:.5mm .2mm}.photo-cell img{width:100%;height:14mm;object-fit:cover}.photo-empty{font-size:8px;color:#64748b;padding-top:5mm}.declaration{padding:1.4mm;font-size:9px;line-height:1.3;text-align:justify}.declaration p{margin:0 0 1mm}.declaration p.en{direction:ltr;text-align:left}
-    .sign-row{display:grid;grid-template-columns:1fr 1fr 1fr;border:1px solid #cbd5e1;border-top:0;margin-top:1.5mm}.sig{min-height:21mm;text-align:center;border-inline-start:1px solid #cbd5e1;padding:1.2mm}.sig:first-child{border-inline-start:0}.sig h4{margin:0 0 1mm;font-size:9px}.sig img{max-width:35mm;max-height:12mm;object-fit:contain}.sig .line{height:10mm;border-bottom:1px solid #334155;margin:1mm 7mm}.stamp img{max-width:25mm;max-height:15mm;object-fit:contain}.sig-meta{display:flex;justify-content:space-around;border-top:1px solid #e2e8f0;padding-top:.8mm;font-size:8px}.footer{text-align:center;font-size:8px;margin-top:1.2mm;color:#475569}
+    .sign-row{display:grid;grid-template-columns:1fr 1fr 1fr;border:1px solid #cbd5e1;border-top:0;margin-top:1.5mm}.sig{min-height:21mm;text-align:center;border-inline-start:1px solid #cbd5e1;padding:1.2mm}.sig:first-child{border-inline-start:0}.sig h4{margin:0 0 1mm;font-size:9px}.sig img{max-width:35mm;max-height:12mm;object-fit:contain}.sig .line{height:10mm;border-bottom:1px solid #334155;margin:1mm 7mm}.stamp img{max-width:25mm;max-height:15mm;object-fit:contain}.sig-meta{display:flex;justify-content:space-around;border-top:1px solid #e2e8f0;padding-top:.8mm;font-size:8px}.sig-meta span{white-space:nowrap}.footer{text-align:center;font-size:8px;margin-top:1.2mm;color:#475569}
     @media screen{body{background:#e5e7eb;padding:8mm}.page{box-shadow:0 2px 12px rgba(15,23,42,.18)}}@media print{body{background:#fff}.page{box-shadow:none;margin:0;page-break-after:auto}}
   </style></head><body><main class="page" data-pdf-fixed-form="vehicle-entry">
     <section class="top"><div class="brand">${logo}<div>${english ? "" : `<h2>${htmlEscape(companyNameAr)}</h2>`}<h2>${htmlEscape(companyNameEn)}</h2><p>Specialized Car Maintenance Center</p></div></div><div class="doc-title"><h1>${text("نموذج دخول واستلام مركبة", "VEHICLE ENTRY & RECEIPT FORM")}</h1>${english ? "" : '<h2>VEHICLE ENTRY & RECEIPT FORM</h2>'}</div><div class="entry-box"><div class="label">${text("رقم الدخول / Entry No.", "Entry No.")}</div><div class="num">${htmlEscape(entry.entry_number)}</div><div class="barcode">${barcodeSvg || '<div class="barcode-fallback"></div>'}</div></div></section>

@@ -513,7 +513,11 @@ function workOrderHeaderHtml(s: PdfTemplateSettings, data: WorkOrderData, isInsu
   </header>`;
 }
 
-export function getWorkOrderHtml(data: WorkOrderData, language?: PdfDocumentLanguage): string {
+export function getWorkOrderHtml(
+  data: WorkOrderData,
+  language?: PdfDocumentLanguage,
+  options?: { includeHandwritingFields?: boolean },
+): string {
   const s = getTemplateSettings();
   const text = (legacy: string, english: string) => pdfLanguageLabel(legacy, english, language);
   const isInsurance = data.workOrderType === "insurance";
@@ -583,8 +587,13 @@ export function getWorkOrderHtml(data: WorkOrderData, language?: PdfDocumentLang
       ${diagnosis && workItems.length ? `<div class="wo-diagnosis"><strong>${text("التشخيص والملاحظات / Diagnosis &amp; Notes", "Diagnosis &amp; Notes")}</strong><p>${value(diagnosis)}</p></div>` : ""}
 
       ${sectionTitle("قطع الغيار المطلوبة", "Required Spare Parts", language)}
-      <table class="wo-table"><thead><tr><th>#</th><th>${text("اسم القطعة / Part", "Part")}</th><th>${text("الكمية / Qty", "Qty")}</th><th>${text("ملاحظات / Notes", "Notes")}</th></tr></thead><tbody>${partsRows}</tbody></table>
+      <table class="wo-table"><thead><tr><th>#</th><th>${text("اسم القطعة / Part", "Part")}</th><th class="wo-qty-heading">${text("الكمية / Qty", "Qty")}</th><th>${text("ملاحظات / Notes", "Notes")}</th></tr></thead><tbody>${partsRows}</tbody></table>
       ${financialSection}
+      ${options?.includeHandwritingFields ? `
+      <section class="wo-handwriting" aria-label="${text("متابعة الورشة", "Workshop follow-up")}">
+        <div><strong>${text("ملاحظات الفني", "Technician notes")}</strong><div class="wo-writing-line"></div><div class="wo-writing-line"></div></div>
+        <div><strong>${text("القطع الناقصة", "Missing parts")}</strong><div class="wo-writing-line"></div><div class="wo-writing-line"></div></div>
+      </section>` : ""}
 
       ${sectionTitle("التفويض والشروط", "Authorization & Terms", language)}
       <ol class="wo-terms">
@@ -613,11 +622,29 @@ export function getWorkOrderHtml(data: WorkOrderData, language?: PdfDocumentLang
     .wo-company-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5mm 4mm;margin-top:2mm;font-family:'Inter','Noto Sans Arabic',sans-serif;font-size:7.8px;line-height:1.4;color:#536078}
     .wo-number-card{border:1px solid #c9d2df;border-top:4px solid ${safePdfColor(s.primaryColor)};border-radius:4px;padding:3mm 4mm;text-align:center;min-height:30mm;display:flex;flex-direction:column;justify-content:center}
     .wo-document-title{font-size:10px;font-weight:800}.wo-document-title span{font-family:'Inter',sans-serif;font-size:8px;color:#68758b}.wo-number-card>strong{font-family:'Inter',sans-serif;font-size:21px;line-height:1.15;margin:1.5mm 0;letter-spacing:.4px;color:#0b1730}.wo-type{font-size:8px;font-weight:700;color:${safePdfColor(s.primaryColor)}}.wo-number-card time{font-family:'Inter',sans-serif;font-size:8px;color:#64748b;margin-top:1mm}
-    .wo-summary-grid{display:grid;grid-template-columns:1fr 1.25fr;gap:4mm;margin-bottom:4mm}.wo-summary-grid>section{border:1px solid #dce2ea;border-radius:4px;overflow:hidden;break-inside:avoid}.wo-summary-grid h2{background:#f4f6f9;color:#13223a;padding:2mm 3mm;font-size:10px}.wo-summary-grid h2 span{font-family:'Inter',sans-serif;font-size:8px;color:#6b778c}.wo-summary-grid dl{padding:1.5mm 3mm}.wo-summary-grid dl>div{display:grid;grid-template-columns:42% 58%;gap:2mm;padding:1.2mm 0;border-bottom:1px solid #edf0f4}.wo-summary-grid dl>div:last-child{border:0}.wo-summary-grid dt{font-size:8px;color:#68758b}.wo-summary-grid dd{font-size:9.5px;font-weight:700;margin:0;min-width:0}.wo-emphasis{color:#a61b1b;font-size:11px!important;font-family:'Inter',sans-serif}
-    .wo-order-meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid #dce2ea;border-radius:4px;margin-bottom:3mm;overflow:hidden;break-inside:avoid}.wo-order-meta>div{padding:2mm 3mm;border-left:1px solid #e2e7ee;min-width:0}.wo-order-meta>div:nth-child(3n){border-left:0}.wo-order-meta span{display:block;font-size:7.8px;color:#68758b}.wo-order-meta strong{display:block;font-size:9.4px;margin-top:.7mm}
-    .wo-table{font-size:9px;margin:2mm 0 3mm}.wo-table thead th{font-size:8.5px;padding:2mm 2.5mm;background:#142542}.wo-table tbody td{padding:1.8mm 2.5mm;vertical-align:top}.wo-index,.wo-center{text-align:center;width:10mm}.wo-empty{text-align:center;color:#8490a2;padding:4mm!important}.wo-diagnosis,.wo-agreement-note{border:1px solid #dce2ea;background:#fafbfc;border-radius:4px;padding:2.5mm 3mm;margin:2mm 0 3mm;line-height:1.6}.wo-diagnosis strong{display:block;font-size:8.5px;color:#667287}.wo-diagnosis p{margin-top:1mm}
+    .wo-summary-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);align-items:start;gap:2.5mm;margin-bottom:2mm}
+    .wo-summary-grid>section{min-width:0;border:1px solid #dce2ea;border-radius:4px;overflow:hidden;break-inside:avoid}
+    .wo-summary-grid h2{margin:0;background:#f4f6f9;color:#13223a;padding:.9mm 2mm;font-size:10px;line-height:1.3}
+    .wo-summary-grid h2 span{font-family:'Inter',sans-serif;font-size:8px;color:#6b778c}
+    .wo-summary-grid dl{margin:0;padding:.5mm 2mm}
+    .wo-summary-grid dl>div{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);align-items:baseline;gap:1.1mm;padding:.45mm 0;line-height:1.35;border-bottom:1px solid #edf0f4}
+    .wo-summary-grid dl>div:last-child{border:0}
+    .wo-summary-grid dt{font-size:8px;color:#536078}
+    .wo-summary-grid dd{font-size:9.5px;font-weight:700;margin:0;min-width:0}
+    .wo-emphasis{color:#a61b1b;font-size:10px!important;font-family:'Inter',sans-serif}
+    .wo-order-meta{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);border:1px solid #dce2ea;border-radius:4px;margin-bottom:2mm;break-inside:avoid;line-height:1.35}
+    .wo-order-meta>div{padding:.9mm 2mm;min-width:0}
+    .wo-order-meta>div+div{border-inline-start:1px solid #e2e7ee}
+    .wo-order-meta span{display:block;font-size:8px;color:#536078}
+    .wo-order-meta strong{display:block;font-size:9.4px;margin-top:.35mm}
+    .wo-table{font-size:9px;margin:2mm 0 3mm}.wo-table thead th{font-size:8.5px;padding:2mm 2.5mm;background:#142542}.wo-table thead .wo-qty-heading{white-space:nowrap}.wo-table tbody td{padding:1.8mm 2.5mm;vertical-align:top}.wo-index,.wo-center{text-align:center;width:10mm}.wo-empty{text-align:center;color:#8490a2;padding:4mm!important}.wo-diagnosis,.wo-agreement-note{border:1px solid #dce2ea;background:#fafbfc;border-radius:4px;padding:2.5mm 3mm;margin:2mm 0 3mm;line-height:1.6}.wo-diagnosis strong{display:block;font-size:8.5px;color:#667287}.wo-diagnosis p{margin-top:1mm}
     .wo-financial-grid{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid #d8e0ea;border-radius:4px;overflow:hidden;break-inside:avoid}.wo-financial-grid>div{padding:2.5mm 3mm;border-left:1px solid #e4e8ee}.wo-financial-grid>div:last-child{border-left:0}.wo-financial-grid span{font-size:8.4px;color:#5f6c80}.wo-financial-grid small{font-family:'Inter',sans-serif;font-size:7.2px}.wo-financial-grid strong{display:block;font-size:11px;margin-top:1mm}
-    .wo-terms{margin:1mm 4mm 2mm 0;padding:0 4mm 0 0;display:grid;grid-template-columns:1fr 1fr;gap:1.5mm 7mm;line-height:1.45;font-size:8px}.wo-terms li{padding-right:1mm;break-inside:avoid}.wo-terms span{display:block;font-family:'Inter',sans-serif;direction:ltr;text-align:left;color:#57657a;font-size:7.2px;line-height:1.32;margin-top:.4mm}
+    .wo-handwriting{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:4mm;margin:2mm 0;break-inside:avoid}
+    .wo-handwriting strong{display:block;padding-bottom:.45mm;border-bottom:1px solid #aab4c2;font-size:9px;line-height:1.25}
+    .wo-writing-line{height:5.3mm;border-bottom:1px solid #aab4c2}
+    .wo-terms{margin:.6mm 0 1.2mm;padding-inline-start:4mm;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8mm 4mm;line-height:1.32;font-size:8px}
+    .wo-terms li{padding-inline-start:.5mm;break-inside:avoid}
+    .wo-terms span{display:block;font-family:'Inter',sans-serif;direction:ltr;text-align:left;color:#45536a;font-size:7.2px;line-height:1.24;margin-top:.2mm}
     .wo-approval-grid{display:grid;grid-template-columns:1fr 1fr .8fr;gap:6mm;align-items:end;margin-top:1.5mm;break-inside:avoid;text-align:center}.wo-approval-grid section{min-height:16mm;display:flex;flex-direction:column;align-items:center;justify-content:flex-end}.wo-approval-grid img{max-width:34mm;max-height:10mm;object-fit:contain;margin:auto}.wo-sign-space{height:7mm}.wo-sign-line{border-top:1px solid #8c98a8;width:100%;margin-bottom:1mm}.wo-approval-grid strong{font-size:8px}.wo-approval-grid small{display:block;font-size:7px;color:#68758b;margin-top:.3mm}
     @page{size:A4;margin:0}
     @media print{.wo-main-page{min-height:297mm;padding:7mm 9mm 10mm;zoom:.96;width:104.1667%}.wo-header{grid-template-columns:minmax(0,1fr) 58mm;margin-bottom:3.5mm;padding-bottom:3.5mm}.wo-document .section-title{margin:2.2mm 0 1.2mm;font-size:10.5px}.wo-document .section-title .en{font-size:8px}.wo-main-page>.footer{position:absolute!important;bottom:2.5mm;right:9mm;left:9mm;margin:0!important}}

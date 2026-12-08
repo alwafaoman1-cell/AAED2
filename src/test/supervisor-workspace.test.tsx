@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import SupervisorApp from "@/pages/apps/SupervisorApp";
@@ -12,7 +12,7 @@ import { buildPartsRequestMessage, buildSupplierPartsRequest } from "@/lib/parts
 import { SupervisorPartsMessenger } from "@/components/supervisor/SupervisorPartsMessenger";
 import { ThemeProvider } from "@/contexts/ThemeContext";
 
-const mocks = vi.hoisted(() => ({ page: vi.fn(), legacy: vi.fn(), linked: vi.fn(), read: vi.fn(), from: vi.fn(), send: vi.fn(), can: true }));
+const mocks = vi.hoisted(() => ({ page: vi.fn(), approvalIdle: vi.fn(), legacy: vi.fn(), linked: vi.fn(), read: vi.fn(), from: vi.fn(), send: vi.fn(), can: true, role: "supervisor" }));
 vi.mock("@/lib/vehicleVisitLifecycle", () => ({
   VEHICLE_CENTER_RECENT_PAGE_SIZE: 10,
   VISIT_STAGES: ["arrived", "approved", "in_progress", "ready", "delivered", "cancelled", "needs_review"],
@@ -25,10 +25,24 @@ vi.mock("@/lib/workOrdersStore", () => ({ fetchWorkOrderListPage: mocks.legacy, 
 vi.mock("@/lib/partsWhatsApp", async (original) => ({ ...(await original<typeof import("@/lib/partsWhatsApp")>()), sendWhatsAppAndLog: mocks.send }));
 vi.mock("@/lib/messaging/messagingService", () => ({ sendUnifiedMessage: vi.fn() }));
 vi.mock("@/lib/systemPreferences", () => ({ readSystemPreferences: vi.fn() }));
-vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: mocks.from } }));
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: { from: mocks.from, auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }) } },
+}));
 vi.mock("@/lib/rbac", () => ({ useCan: () => mocks.can }));
-vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ profile: { tenant_id: "tenant", role: "supervisor" }, hasRole: (...roles: string[]) => roles.includes("supervisor"), signOut: vi.fn() }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ profile: { tenant_id: "tenant", role: mocks.role }, hasRole: (...roles: string[]) => roles.includes(mocks.role), signOut: vi.fn() }) }));
 vi.mock("@/hooks/useRealtimeSync", () => ({ useRealtimeSync: vi.fn() }));
+vi.mock("@/hooks/useApprovalIdleVehicles", async (original) => {
+  const actual = await original<typeof import("@/hooks/useApprovalIdleVehicles")>();
+  const { useQuery } = await import("@tanstack/react-query");
+  return {
+    ...actual,
+    useApprovalIdleVehicles: ({ enabled = true, pageSize = 1, page = 1 } = {}) => useQuery({
+      queryKey: ["approval_idle_test", pageSize, page],
+      queryFn: () => mocks.approvalIdle({ pageSize, page }),
+      enabled,
+    }),
+  };
+});
 vi.mock("@/lib/vehicleRearThumbnails", () => ({ getEntryRearThumbnailUrls: vi.fn().mockResolvedValue({}) }));
 vi.mock("@/components/LanguageSwitcher", () => ({ default: () => <span>EN</span> }));
 
@@ -51,9 +65,10 @@ function projection(data: unknown, error: unknown = null) {
   return query;
 }
 beforeEach(async () => {
-  vi.clearAllMocks(); mocks.can = true;
+  vi.clearAllMocks(); mocks.can = true; mocks.role = "supervisor";
   await i18n.changeLanguage("en");
   mocks.page.mockResolvedValue({ items: [], total: 0 });
+  mocks.approvalIdle.mockReset().mockResolvedValue({ items: [], total: 0 });
   mocks.linked.mockResolvedValue(null);
   mocks.send.mockResolvedValue({});
   mocks.legacy.mockResolvedValue({ rows: [], pagination: { page: 1, pageSize: 20, totalRows: 0, totalPages: 0 } });
@@ -154,11 +169,26 @@ describe("supervisor identities and source contracts", () => {
   });
 });
 
-function renderWorkspace() {
+function renderWorkspace(path = "/supervisor") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(<QueryClientProvider client={qc}><MemoryRouter><ThemeProvider><SupervisorApp /></ThemeProvider></MemoryRouter></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><MemoryRouter initialEntries={[path]}><ThemeProvider><SupervisorApp /></ThemeProvider></MemoryRouter></QueryClientProvider>);
 }
 describe("supervisor active-tab loading", () => {
+  it("shows the activity entry point only to managers and administrators and opens the protected path", () => {
+    renderWorkspace();
+    expect(screen.queryByRole("button", { name: "Supervisor activity" })).not.toBeInTheDocument();
+    cleanup();
+    mocks.role = "manager";
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/supervisor"]}>
+      <Routes>
+        <Route path="/supervisor" element={<ThemeProvider><SupervisorApp /></ThemeProvider>} />
+        <Route path="/supervisor/activity" element={<h1>Activity route</h1>} />
+      </Routes>
+    </MemoryRouter></QueryClientProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Supervisor activity" }));
+    expect(screen.getByRole("heading", { name: "Activity route" })).toBeVisible();
+  });
   it("uses the real application theme controller instead of an unprovided third-party context", async () => {
     localStorage.setItem("alwafa_theme_v1", "light"); renderWorkspace();
     await waitFor(() => expect(document.documentElement.classList.contains("light")).toBe(true));
@@ -306,6 +336,46 @@ describe("supervisor active-tab loading", () => {
     await screen.findByRole("article", { name: /ENT-PLATE-2/ });
     expect(screen.getByRole("heading", { name: "Results for plate 2988" })).toBeTruthy();
     expect(overdueButton).toHaveAttribute("aria-pressed", "false");
+  });
+  it("opens all approved repairs awaiting action and preserves the previous search page", async () => {
+    mocks.page.mockImplementation(async ({ filters, page }) => filters.plateDigits
+      ? { items: [visit({ entry_number: `ENT-PLATE-${page}` })], total: 24 }
+      : { items: [], total: 0 });
+    mocks.approvalIdle.mockImplementation(async ({ pageSize, page }) => ({
+      items: pageSize === 1 ? [] : [visit({ id: `idle-${page}`, entry_number: `ENT-IDLE-${page}` })],
+      total: 21,
+    }));
+    renderWorkspace();
+    const badge = await screen.findByRole("button", { name: "Approved repairs awaiting action: 21" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Plate number" }), { target: { value: "2988" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-PLATE-2/ });
+
+    fireEvent.click(badge);
+    expect(badge).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("article", { name: /ENT-IDLE-1/ })).toBeTruthy();
+    expect(screen.getByText("21 matching visits")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-IDLE-2/ });
+    expect(mocks.approvalIdle).toHaveBeenCalledWith({ pageSize: 20, page: 2 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
+    await screen.findByRole("article", { name: /ENT-PLATE-2/ });
+    expect(screen.getByRole("heading", { name: "Results for plate 2988" })).toBeTruthy();
+    expect(badge).toHaveAttribute("aria-pressed", "false");
+  });
+  it("opens the Arabic approval alert link directly and retries an unavailable list", async () => {
+    await i18n.changeLanguage("ar");
+    mocks.approvalIdle.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ items: [], total: 0 });
+    renderWorkspace("/supervisor?alert=approval-idle");
+    expect(screen.getByRole("heading", { name: "إصلاحات معتمدة بانتظار إجراء" })).toBeTruthy();
+    expect(await screen.findByRole("alert")).toHaveTextContent("تعذر تحميل السجلات المؤكدة");
+    expect(screen.queryByText("لا توجد إصلاحات معتمدة تحتاج إلى متابعة.")).toBeNull();
+    expect(mocks.page).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "إعادة المحاولة" }));
+    expect(await screen.findByText("لا توجد إصلاحات معتمدة تحتاج إلى متابعة.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "إصلاحات معتمدة بانتظار إجراء: 0" })).toHaveAttribute("aria-pressed", "true");
   });
   it("splits a full pasted plate into numbers and letters in the Arabic interface", async () => {
     await i18n.changeLanguage("ar");

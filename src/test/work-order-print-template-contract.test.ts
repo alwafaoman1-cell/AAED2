@@ -42,6 +42,20 @@ describe("unified work-order print contract", () => {
     expect(html).not.toContain("Service Advisor Signature");
   });
 
+  it.each(["ar", "en"] as const)("adds handwriting lines only on the internal %s print", (language) => {
+    const data = { ...base, workOrderType: "general_customer" as const };
+    const ordinary = getWorkOrderHtml(data, language);
+    const printed = getWorkOrderHtml(data, language, { includeHandwritingFields: true });
+    const fields = printed.match(/<section class="wo-handwriting"[^>]*>[\s\S]*?<\/section>/)?.[0] || "";
+    expect(fields.match(/class="wo-writing-line"/g)).toHaveLength(4);
+    expect(fields).toContain(language === "en" ? "Technician notes" : "ملاحظات الفني");
+    expect(fields).toContain(language === "en" ? "Missing parts" : "القطع الناقصة");
+    expect(ordinary).not.toContain('<section class="wo-handwriting"');
+    const terms = (html: string) => html.match(/<ol class="wo-terms">[\s\S]*?<\/ol>/)?.[0];
+    expect(terms(printed)).toBe(terms(ordinary));
+    if (language === "en") expect(fields).not.toMatch(/[\u0600-\u06ff]/);
+  });
+
   it("never exposes prices, labor charges, VAT, totals, or payments on insurance work orders", () => {
     const html = getWorkOrderHtml({ ...base, workOrderType: "insurance" });
 

@@ -11,9 +11,10 @@ import { queryKeys } from "@/lib/queryKeys";
 import { approveVehicleCustomerPortalDelivery, buildUnifiedVehiclePortalUrl, ensureVehicleCustomerPortal, getVehicleCustomerPortalContext, setVehicleCustomerPortalEnabled } from "@/lib/unifiedVehiclePortal";
 import VehicleCustomerMessageCenter from "./VehicleCustomerMessageCenter";
 
-export default function VehicleCustomerPortalPanel({ entryId, ownershipMismatch }: {
+export default function VehicleCustomerPortalPanel({ entryId, showMessageButton = true, ownershipMismatch }: {
   entryId: string;
   customerPhone?: string;
+  showMessageButton?: boolean;
   ownershipMismatch?: boolean;
 }) {
   const { i18n } = useTranslation();
@@ -96,7 +97,7 @@ export default function VehicleCustomerPortalPanel({ entryId, ownershipMismatch 
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 space-y-1"><h2 className="flex items-center gap-2 text-lg font-bold"><MessageCircle className="h-5 w-5 shrink-0 text-emerald-600" />{text("تواصل العميل وبوابته", "Customer communication and portal")}</h2>
         <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{text("قوالب للدخول والتوقيع والإصلاح والتسليم والمراجعات، مع معاينة الرسالة وسجل إرسال مرتبط بهذه الزيارة.", "Templates for intake, signatures, repair, delivery and reviews, with message preview and a sending history for this visit.")}</p></div>
-      <Button type="button" className="min-h-11 w-full gap-2 bg-emerald-700 text-white hover:bg-emerald-800 sm:w-auto" onClick={() => setMessagesOpen(true)}><MessageCircle className="h-4 w-4" />{text("مركز رسائل واتساب للعميل", "Customer WhatsApp center")}</Button>
+      {showMessageButton && <Button type="button" className="min-h-11 w-full gap-2 bg-emerald-700 text-white hover:bg-emerald-800 sm:w-auto" onClick={() => setMessagesOpen(true)}><MessageCircle className="h-4 w-4" />{text("مركز رسائل واتساب للعميل", "Customer WhatsApp center")}</Button>}
     </div>
     <div className="space-y-3 rounded-xl border bg-muted/20 p-3">
     <h3 className="flex items-center gap-2 text-sm font-semibold"><Link2 className="h-4 w-4" />{text("بوابة العميل الموحدة", "Unified customer portal")}</h3>
@@ -122,6 +123,6 @@ export default function VehicleCustomerPortalPanel({ entryId, ownershipMismatch 
     </div>
     {!manager && <p className="text-xs text-muted-foreground">{text("المدير فقط يمكنه إيقاف الرابط أو إعادة تفعيله واعتماد إظهار التسليم النهائي.", "Only a manager can pause or reactivate the link and approve final delivery for customer viewing.")}</p>}
     </div>
-    <VehicleCustomerMessageCenter entryId={entryId} open={messagesOpen} onOpenChange={setMessagesOpen} />
+    {showMessageButton && <VehicleCustomerMessageCenter entryId={entryId} open={messagesOpen} onOpenChange={setMessagesOpen} />}
   </Card>;
 }

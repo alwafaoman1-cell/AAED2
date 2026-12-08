@@ -10,6 +10,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { parseMediaStorageReference } from "@/lib/vehicleMediaUrls";
 import { claimDocLabel, type ClaimDocCategory } from "@/lib/uploadHtmlAsPdf";
 import { isUuid } from "@/lib/uuid";
+import { LinkedOperationalDocuments } from "@/components/documents/LinkedOperationalDocuments";
 
 const DocumentScanner = lazy(() => import("@/components/documents/DocumentScanner"));
 
@@ -179,7 +180,7 @@ export default function ClaimDocumentsPanel({ claimId, claimNumber, insuranceEma
     </div>
     {isLoading ? <p role="status" className="py-6 text-center text-xs text-muted-foreground">{english ? "Loading documents…" : "جاري تحميل المستندات…"}</p>
       : isError ? <p role="alert" className="py-6 text-center text-xs text-destructive">{english ? "Documents could not be loaded" : "تعذر تحميل المستندات"}: {(error as Error)?.message}</p>
-      : !docs.length ? <p className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">{english ? "No documents saved yet." : "لا توجد مستندات محفوظة بعد."}</p>
+      : !docs.length ? <p className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">{english ? "No archived claim documents in this section." : "لا توجد مستندات أرشيف المطالبة في هذا القسم."}</p>
       : <div className="max-h-96 space-y-2 overflow-y-auto">
         {docs.map((document) => {
           const busy = busyDocument === document.id;
@@ -208,5 +209,6 @@ export default function ClaimDocumentsPanel({ claimId, claimNumber, insuranceEma
       <DocumentScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onExtract={(file) => saveFiles([file])} submitLabel={{ ar: "حفظ PDF مع المطالبة", en: "Save PDF to claim" }} />
     </Suspense>}
     {previewDoc && <ArchivedPdfPreviewDialog open onOpenChange={(open) => { if (!open) setPreviewDoc(null); }} url={previewDoc.url} fileName={previewDoc.file_name} title={`${documentLabel(previewDoc.category, english)} — ${previewDoc.file_name}`} />}
+    <LinkedOperationalDocuments source="claim" sourceId={claimId} />
   </Card>;
 }

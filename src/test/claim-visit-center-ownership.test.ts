@@ -8,7 +8,7 @@ describe("claim and vehicle center ownership", () => {
     const source = readFileSync(join(process.cwd(), "src/pages/insurance/InsuranceClaimDetail.tsx"), "utf8");
     const save = source.slice(source.indexOf("const handleSave = async () =>"),
       source.indexOf("const handleDelete = () =>"));
-    expect(save).toContain("const { workshop_arrival_date: _arrival, work_started_at: _started, ...claimDetails } = payload");
+    expect(save).toContain("const { workshop_arrival_date: _arrival, work_started_at: _started, vehicle_id: _vehicle, ...claimDetails } = payload");
     expect(save).toContain("updates: claimDetails");
     expect(save).not.toContain("vehicle_received_at: workflowDates.arrival");
     expect(source).not.toContain("handleConfirmStageChange");

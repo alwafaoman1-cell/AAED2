@@ -82,6 +82,8 @@ import { resolveWorkOrderType } from "@/lib/workOrderType";
 import { archiveWorkOrder } from "@/lib/deletePolicy";
 import VehicleAvatar from "@/components/vehicles/VehicleAvatar";
 import { VehicleVisitBadge } from "@/components/vehicles/VehicleVisitBadge";
+import { VehicleVisitNotes } from "@/components/vehicle-entry/VehicleVisitNotes";
+import { LinkedOperationalDocuments } from "@/components/documents/LinkedOperationalDocuments";
 import { splitVatInclusiveAmount } from "@/lib/workOrderCosting";
 import { formatCurrencyEnglish } from "@/lib/formatters/numberFormat";
 import { listUnifiedVehicleMedia, type UnifiedMediaRecord } from "@/lib/claimWorkOrderUnified";
@@ -106,6 +108,7 @@ const ExpensePreviewDialog = lazy(() => import("@/components/workorders/ExpenseP
 const WhatsAppCenter = lazy(() => import("@/components/workorders/WhatsAppCenter"));
 const QrLabel = lazy(() => import("@/components/workorders/QrLabel"));
 const PdfPreviewDialog = lazy(() => import("@/components/PdfPreviewDialog"));
+const WorkerVehicleCardDialog = lazy(() => import("@/components/workorders/WorkerVehicleCardDialog"));
 const UnifiedAddPaymentDialog = lazy(() => import("@/components/payments/UnifiedAddPaymentDialog"));
 
 const PHASES: StagePhase[] = ["received", "inspection", "in_progress", "quality", "delivery"];
@@ -168,6 +171,7 @@ export default function WorkOrderDetail() {
   const { i18n } = useTranslation();
   const isEnglish = i18n.language.startsWith("en");
   const label = (ar: string, en: string) => isEnglish ? en : ar;
+  const workerCardTitle = label("بطاقة مركبة للعمال", "Worker vehicle card");
   const actionFallback = <div role="status" className="fixed bottom-4 end-4 z-[100] flex items-center gap-2 rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground shadow-lg">
     <Loader2 className="h-4 w-4 animate-spin" /> {label("جارٍ تحميل الإجراء…", "Loading action…")}
   </div>;
@@ -237,6 +241,7 @@ export default function WorkOrderDetail() {
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewTitle, setPreviewTitle] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [workerCardOpen, setWorkerCardOpen] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [waOpen, setWaOpen] = useState(false);
   const [waTab, setWaTab] = useState<"templates" | "suppliers" | "history">("templates");
@@ -648,9 +653,9 @@ export default function WorkOrderDetail() {
       customerSignatureDataUrl,
       customerSignatureName,
       customerSignatureDate,
-    });
+    }, isEnglish ? "en" : "ar", { includeHandwritingFields: true });
     setPreviewHtml(html);
-    setPreviewTitle(`أمر عمل ${order!.displayNumber || order!.id}`);
+    setPreviewTitle(`${label("أمر عمل", "Work order")} ${order!.displayNumber || order!.id}`);
     setPreviewOpen(true);
   }
 
@@ -749,7 +754,7 @@ export default function WorkOrderDetail() {
               <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${workOrderStatusColor(order.status)}`}>
                 {isEnglish ? STATUS_EN[normalizeWorkOrderStatus(order.status)] || order.status : normalizeWorkOrderStatus(order.status)}
               </span>
-              <VehicleVisitBadge source="work_order" id={order.cloudId || order.id} />
+              <VehicleVisitBadge source="work_order" id={order.cloudId || order.id} tenantId={profile?.tenant_id} />
             </div>
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
               <h1 className="shrink-0 whitespace-nowrap font-mono text-xl font-bold tracking-tight text-primary sm:text-2xl" dir="ltr">
@@ -786,6 +791,8 @@ export default function WorkOrderDetail() {
           </div>
         </div>
       </header>
+
+      <VehicleVisitNotes source="work_order" sourceId={order.cloudId || order.id} />
 
       <div className="rounded-xl border border-border bg-card p-3 shadow-sm sm:p-4">
         <div className="mb-2 hidden text-xs font-semibold text-muted-foreground lg:block">{label("الإجراءات السريعة", "Quick actions")}</div>
@@ -1268,6 +1275,10 @@ export default function WorkOrderDetail() {
             <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold text-foreground">
               <FileText size={14} className="text-info" /> {label("المستندات", "Documents")}
             </h3>
+            <Button type="button" variant="outline" size="sm" className="mb-2 min-h-11 max-w-full gap-2 whitespace-normal text-start"
+              onClick={() => setWorkerCardOpen(true)}>
+              <FileText size={15} className="shrink-0" aria-hidden="true" />{workerCardTitle}
+            </Button>
             {effectiveLinkedClaim ? (
               <>
                 <p className="mb-2 text-xs text-muted-foreground">{label("مستندات التأمين محفوظة في المطالبة المرتبطة؛ لا تُنشأ نسخة ثانية هنا.", "Insurance documents remain in the linked claim; no duplicate is stored here.")}</p>
@@ -1280,6 +1291,7 @@ export default function WorkOrderDetail() {
             )}
           </div>
         </div>
+        {cloudJobOrderId && <LinkedOperationalDocuments source="work_order" sourceId={cloudJobOrderId} />}
       </section>
 
       {/* Inspections + Vouchers */}
@@ -1624,6 +1636,14 @@ export default function WorkOrderDetail() {
         open={waOpen}
         onOpenChange={setWaOpen}
         defaultTab={waTab}
+      />}
+      {workerCardOpen && <WorkerVehicleCardDialog
+        key={order.cloudId || order.id}
+        order={order}
+        cloudOrderId={cloudJobOrderId}
+        language={isEnglish ? "en" : "ar"}
+        title={workerCardTitle}
+        onOpenChange={setWorkerCardOpen}
       />}
       {previewOpen && <PdfPreviewDialog
         open={previewOpen}

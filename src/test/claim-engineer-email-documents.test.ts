@@ -47,6 +47,26 @@ describe("saved engineer email PDF adapters", () => {
     expect(pdf.settings).not.toHaveBeenCalled();
   });
   it.each([
+    ["ar", "rtl", "تقرير فحص أضرار المركبة", "الصدام الأمامي"],
+    ["en", "ltr", "MOTOR VEHICLE DAMAGE INSPECTION REPORT", "Front bumper"],
+  ] as const)("builds the canonical saved inspection form in %s", async (language, direction, heading, itemLabel) => {
+    const report = Object.freeze({
+      reportNo: "DR-00065", date: "2026-11-24", claimNo: "C/004/15", remarks: "Recorded <crack>",
+      sections: [{ titleAr: "أضرار المقدمة", titleEn: "Front damage",
+        items: [{ en: "Front bumper", ar: "الصدام الأمامي", repair: true, comment: "Saved note" }] }],
+    });
+    const original = JSON.stringify(report);
+    await buildClaimEngineerDocumentPdf({ ...descriptor("inspection_report", report), kind: "inspection_report" }, language);
+    expect(pdf.capture).toHaveBeenCalledExactlyOnceWith({ htmlContent: expect.any(String), fileName: "saved-document", download: false });
+    const content = pdf.capture.mock.calls[0][0].htmlContent;
+    expect(content).toContain(`lang="${language}" dir="${direction}"`);
+    for (const value of [heading, itemLabel, report.reportNo, report.claimNo, "Recorded &lt;crack&gt;", "Saved note", "✓"]) {
+      expect(content).toContain(value);
+    }
+    if (language === "en") expect(content).not.toMatch(/[\u0600-\u06ff]/u);
+    expect(JSON.stringify(report)).toBe(original);
+  });
+  it.each([
     ["estimate", "estimate"], ["claim_estimate", "claimEstimate"], ["work_order", "order"], ["quote", "quote"], ["insurance_invoice", "invoice"],
   ] as const)("renders %s with the canonical layout and explicit language without recalculating saved amounts", async (renderer, key) => {
     const data = Object.freeze({ subtotal: 99.123, taxTotal: 4.956, total: 104.079, items: [{ description: "Saved line", quantity: 1, unitPrice: 99.123, total: 99.123 }] });

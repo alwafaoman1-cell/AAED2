@@ -25,7 +25,7 @@ export function getVehicleCenterPrimaryAction(row: any, tab: VehicleCenterTab, h
   const blocker = getVehicleVisitNextBlocker(next, row, hasRole, Boolean(row._hasFinalHandover), requirementsEnabled);
   if (["approvalPermissionRequired", "workPermissionRequired", "completionPermissionRequired"].includes(blocker || "")) return { label: "viewRecord" };
   const claim = row.claim || row.converted_claim;
-  if (blocker === "claimApprovalRequired" && claim?.status === "pending" && hasRole("admin", "manager")) {
+  if (blocker === "claimApprovalRequired" && claim?.status === "pending" && hasRole("admin", "manager", "supervisor")) {
     return { label: "approveClaim", request: { intent: "approval", expectedStage: stage } };
   }
   const label = !blocker ? { approved: "approveVisit", in_progress: "startWork", ready: "markReady", delivered: "deliverVehicle" }[next]

@@ -23,7 +23,7 @@ describe("vehicle delivery receipt persistence contract", () => {
     expect(dialog).toContain("saveVehicleDeliveryReceiptDraft");
     expect(dialog).toContain("حفظ المسودة");
     expect(dialog).toContain("اعتماد الخروج والتسليم");
-    expect(dialog).toContain("const saved = await handleSave(false)");
+    expect(dialog).toContain("const saved = requiresVisitLink ? selectedRecord : await handleSave(false)");
     expect(dialog).toContain("if (!saved) return");
     expect(dialog).toContain("buildDeliveryReceiptData(order, saved)");
   });

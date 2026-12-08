@@ -13,18 +13,22 @@ const request = (body: unknown = { extraction_id: extraction }, headers: Record<
     headers: { Authorization: `Bearer ${token}`, Origin: "http://localhost:5173", ...headers },
   });
 
-function setup(options: { rows?: unknown; authStatus?: number; restStatus?: number; dispatchStatus?: number; status?: string } = {}) {
+function setup(options: { rows?: unknown; authStatus?: number; restStatus?: number; dispatchStatus?: number; status?: string;
+  developmentDispatchHost?: string; developmentVercelBypass?: string; dispatchUrl?: string } = {}) {
+  const dispatchUrl = options.dispatchUrl ?? target;
   const row = { id: extraction, tenant_id: tenant, engine_version: "1.0.8-en-worker", status: options.status ?? "queued" };
   const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const address = new URL(String(url));
     if (address.pathname === "/auth/v1/user") return Response.json({ id: user }, { status: options.authStatus ?? 200 });
     if (address.pathname === "/rest/v1/document_extractions") return Response.json(options.rows ?? [row], { status: options.restStatus ?? 200 });
-    expect(String(url)).toBe(target);
+    expect(String(url)).toBe(dispatchUrl);
     expect(init?.redirect).toBe("manual");
     return Response.json({ code: "ACCEPTED" }, { status: options.dispatchStatus ?? 202 });
   });
   return { fetcher, handler: createDocumentDispatchHandler({ url: "https://rrhyglrnlveygyiandhs.supabase.co",
-    anonKey: "anon-not-service-role", dispatchUrl: target, dispatchSecret: secret, fetcher: fetcher as typeof fetch }) };
+    anonKey: "anon-not-service-role", dispatchUrl, dispatchSecret: secret,
+    developmentDispatchHost: options.developmentDispatchHost, developmentVercelBypass: options.developmentVercelBypass,
+    fetcher: fetcher as typeof fetch }) };
 }
 
 describe("OCR wakeup authenticates the caller and enforces its RLS before dispatch", () => {
@@ -107,4 +111,66 @@ describe("OCR wakeup authenticates the caller and enforces its RLS before dispat
     expect(response.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  it("uses a configured protected Development host without exposing its automation token", async () => {
+    const host = "temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app";
+    const bypass = "b".repeat(64);
+    const { handler, fetcher } = setup({ developmentDispatchHost: host, developmentVercelBypass: bypass,
+      dispatchUrl: `https://${host}/api/internal/document-ocr/run` });
+    const response = await handler(request(undefined, { Origin: `https://${host}`,
+      "x-vercel-protection-bypass": "untrusted-browser-token" }));
+    expect(response.status).toBe(202);
+    expect(response.headers.get("access-control-allow-origin")).toBe(`https://${host}`);
+    const body = await response.text();
+    expect(body).not.toContain(bypass);
+    expect(Array.from(response.headers.values()).join(" ")).not.toContain(bypass);
+    for (const [, init] of fetcher.mock.calls.slice(0, 2)) {
+      expect(new Headers(init?.headers).has("x-vercel-protection-bypass")).toBe(false);
+    }
+    expect(fetcher.mock.calls[2][1]?.headers).toEqual({ Authorization: `Bearer ${secret}`,
+      "Content-Type": "application/json", "x-vercel-protection-bypass": bypass });
+    expect(fetcher.mock.calls[2][1]?.redirect).toBe("manual");
+  });
+
+  it("requires an exact explicitly configured host for the protected Development preview", async () => {
+    const host = "temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app";
+    expect(() => setup({ dispatchUrl: `https://${host}/api/internal/document-ocr/run` })).toThrow("DOCUMENT_DISPATCH_CONFIGURATION_INVALID");
+    const { handler, fetcher } = setup({ developmentDispatchHost: host,
+      dispatchUrl: `https://${host}/api/internal/document-ocr/run` });
+    expect((await handler(request(undefined, { Origin: "https://temo-work-order-preview-other-alwafaoman1-cells-projects.vercel.app" }))).status).toBe(403);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await handler(request(undefined, { Origin: `https://${host}` }))).status).toBe(202);
+    expect(new Headers(fetcher.mock.calls[2][1]?.headers).has("x-vercel-protection-bypass")).toBe(false);
+  });
+
+  it.each(["https://temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app",
+    "temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app:443",
+    "temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app/path",
+    "*.vercel.app", "attacker.invalid", "aaed-2.vercel.app",
+    "TEMO-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app",
+    "temo-work-order-preview-" + "a".repeat(64) + "-alwafaoman1-cells-projects.vercel.app"])(
+    "rejects malformed, broad or Production hosts in Development configuration", developmentDispatchHost => {
+      expect(() => setup({ developmentDispatchHost })).toThrow("DOCUMENT_DISPATCH_CONFIGURATION_INVALID");
+    });
+
+  it.each(["short", "b".repeat(513), "b".repeat(32) + "\r\nX-Injected: true", "b".repeat(32) + " "])(
+    "rejects unsafe Development automation tokens", developmentVercelBypass => {
+      const host = "temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app";
+      expect(() => setup({ developmentDispatchHost: host, developmentVercelBypass,
+        dispatchUrl: `https://${host}/api/internal/document-ocr/run` })).toThrow("DOCUMENT_DISPATCH_CONFIGURATION_INVALID");
+    });
+
+  it("never uses a Development bypass without an exact Development target", () => {
+    expect(() => setup({ developmentVercelBypass: "b".repeat(64) })).toThrow("DOCUMENT_DISPATCH_CONFIGURATION_INVALID");
+    expect(() => setup({ developmentDispatchHost: "temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app" })).toThrow("DOCUMENT_DISPATCH_CONFIGURATION_INVALID");
+  });
+
+  it.each([{ developmentDispatchHost: "temo-work-order-preview-candidate-alwafaoman1-cells-projects.vercel.app" },
+    { developmentVercelBypass: "b".repeat(64) },
+    { developmentDispatchHost: "aaed-2-candidate-alwafaoman1-cells-projects.vercel.app", developmentVercelBypass: "b".repeat(64) }])(
+    "refuses all Development overrides on Production even with its canonical target", developmentOptions => {
+      expect(() => createDocumentDispatchHandler({ url: "https://ifnfwssdtjuzdtshnrht.supabase.co", anonKey: "anon",
+        dispatchSecret: secret, dispatchUrl: "https://aaed-2.vercel.app/api/internal/document-ocr/run", ...developmentOptions }))
+        .toThrow("DOCUMENT_DISPATCH_CONFIGURATION_INVALID");
+    });
 });

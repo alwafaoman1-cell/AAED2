@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { ClaimEngineerEmailPacket } from "@/lib/claimEngineerEmail";
 import { emptyVehicleTechnicalDeclaration } from "@/lib/vehicleTechnicalDeclaration";
-const api = vi.hoisted(() => ({ prepare: vi.fn(), send: vi.fn(), build: vi.fn(), encode: vi.fn(), download: vi.fn() }));
+const api = vi.hoisted(() => ({ prepare: vi.fn(), send: vi.fn(), build: vi.fn(), encode: vi.fn(), encodeTemporary: vi.fn(), download: vi.fn() }));
 vi.mock("@/lib/claimEngineerEmail", async original => ({ ...await original<typeof import("@/lib/claimEngineerEmail")>(),
-  prepareClaimEngineerEmail: api.prepare, sendClaimEngineerEmail: api.send, encodeClaimEngineerGeneratedPdf: api.encode }));
+  prepareClaimEngineerEmail: api.prepare, sendClaimEngineerEmail: api.send, encodeClaimEngineerGeneratedPdf: api.encode,
+  encodeClaimEngineerTemporaryAttachment: api.encodeTemporary }));
 vi.mock("@/lib/claimEngineerEmailDocuments", async original => ({ ...await original<typeof import("@/lib/claimEngineerEmailDocuments")>(), buildClaimEngineerDocumentPdf: api.build }));
 vi.mock("@/lib/pdfFileDownload", () => ({ downloadPdfBlob: api.download }));
 import ClaimEngineerEmailDialog from "@/components/insurance/ClaimEngineerEmailDialog";
@@ -30,11 +31,98 @@ beforeEach(async () => {
   api.send.mockReset().mockResolvedValue({ ok: true, status: "sent", logId: "log", providerMessageId: "gmail" });
   api.build.mockReset().mockResolvedValue(new Blob(["%PDF synthetic"], { type: "application/pdf" }));
   api.encode.mockReset().mockImplementation(async (_blob, doc) => ({ id: doc.id, sourceHash: doc.sourceHash, sha256: "pdf-hash", base64: "JVBERg==" }));
+  api.encodeTemporary.mockReset().mockImplementation(async (file: File) => ({ fileName: file.name, mimeType: file.type, sha256: "file-hash", base64: "JVBERg==" }));
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:exact-pdf") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
 });
 
 describe("engineer packet review and send", () => {
+  it("selects the saved inspection form for the inspection template and includes its exact generated PDF", async () => {
+    const inspection = {
+      id: "inspection:report", kind: "inspection_report", renderer: "inspection_report",
+      sourceKind: "inspection", sourceId: "report", sourceHash: "saved-inspection", fileName: "Inspection-42.pdf",
+      mimeType: "application/pdf", defaultSelected: true, data: { reportNo: "42" },
+    } as const;
+    api.prepare.mockResolvedValue({ ok: true, packet: packet({ generatedDocuments: [inspection], attachments: [] }) });
+    show();
+
+    expect(await screen.findByText("Inspection form")).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: inspection.fileName })).toBeChecked();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(api.build).toHaveBeenCalledWith(inspection, "en");
+
+    fireEvent.click(sendButton());
+
+    await screen.findByText("Sending was confirmed and recorded in communication history.");
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      selectedAttachmentIds: [inspection.id],
+      generatedPdfs: [{ id: inspection.id, sourceHash: inspection.sourceHash, sha256: "pdf-hash", base64: "JVBERg==" }],
+    }));
+  });
+
+  it("prepares separate device files only at send and clears them after confirmed delivery", async () => {
+    api.prepare.mockResolvedValue({ ok: true, packet: packet({ supportsTemporaryAttachments: true, attachments: [] }) });
+    show();
+    const devicePicker = await screen.findByLabelText("Add files from device");
+    const pdf = new File(["%PDF synthetic"], "scan.pdf", { type: "application/pdf" });
+    const image = new File(["synthetic image"], "damage.png", { type: "image/png" });
+    fireEvent.change(devicePicker, { target: { files: [pdf, image] } });
+    expect(screen.getByText("scan.pdf")).toBeVisible();
+    expect(screen.getByText("damage.png")).toBeVisible();
+    expect(api.encodeTemporary).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+
+    fireEvent.click(sendButton());
+
+    await screen.findByText("Sending was confirmed and recorded in communication history.");
+    expect(api.encodeTemporary.mock.calls).toEqual([[pdf], [image]]);
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      selectedAttachmentIds: [],
+      temporaryAttachments: [
+        { fileName: "scan.pdf", mimeType: "application/pdf", sha256: "file-hash", base64: "JVBERg==" },
+        { fileName: "damage.png", mimeType: "image/png", sha256: "file-hash", base64: "JVBERg==" },
+      ],
+    }));
+    expect(screen.queryByText("scan.pdf")).toBeNull();
+  });
+
+  it("removes device files on request and never carries them into another claim", async () => {
+    api.prepare.mockImplementation(async (claimId: string) => ({
+      ok: true, packet: packet({ claimId, supportsTemporaryAttachments: true, attachments: [] }),
+    }));
+    const first = new File(["first"], "first.pdf", { type: "application/pdf" });
+    const second = new File(["second"], "second.pdf", { type: "application/pdf" });
+    const view = show();
+    fireEvent.change(await screen.findByLabelText("Add files from device"), { target: { files: [first, second] } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove first.pdf" }));
+    expect(screen.queryByText("first.pdf")).toBeNull();
+    expect(screen.getByText("second.pdf")).toBeVisible();
+
+    view.rerender(<ClaimEngineerEmailDialog open onOpenChange={vi.fn()} claimId="next-claim" />);
+
+    await screen.findByLabelText("Add files from device");
+    expect(screen.queryByText("second.pdf")).toBeNull();
+    expect(sendButton()).toBeDisabled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("requires mail service support before offering device attachments", async () => {
+    show();
+    await screen.findByText("Update the email service to attach files from your device.");
+    expect(screen.queryByLabelText("Add files from device")).toBeNull();
+  });
+
+  it("leaves the packet unsent when a device file cannot be read", async () => {
+    api.prepare.mockResolvedValue({ ok: true, packet: packet({ supportsTemporaryAttachments: true }) });
+    api.encodeTemporary.mockRejectedValueOnce(new Error("unreadable"));
+    show();
+    const file = new File(["content"], "scan.pdf", { type: "application/pdf" });
+    fireEvent.change(await screen.findByLabelText("Add files from device"), { target: { files: [file] } });
+    fireEvent.click(sendButton());
+    expect(await screen.findByText("A file from your device could not be read. Remove it or select it again.")).toBeVisible();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
   it("keeps the saved engineer and exact subject read-only, selects originals, and sends only chosen IDs", async () => {
     show();
     expect(await screen.findByLabelText("Saved engineer email")).toHaveValue("engineer@example.test");
@@ -143,6 +231,62 @@ describe("engineer packet review and send", () => {
     expect(screen.queryByText("نماذج إرسال المهندس")).toBeNull();
   });
 
+  it("defaults to English with an Arabic interface and uses the selected language for the preview, PDFs and send", async () => {
+    await i18n.changeLanguage("ar");
+    const inspection = {
+      id: "inspection:report", kind: "inspection_report", renderer: "inspection_report",
+      sourceKind: "inspection", sourceId: "report", sourceHash: "saved-inspection", fileName: "Inspection-42.pdf",
+      mimeType: "application/pdf", defaultSelected: true, data: { reportNo: "42" },
+    } as const;
+    api.prepare.mockImplementation(async (_claim: string, _visit: string, sendLanguage: string) => ({
+      ok: true,
+      packet: packet({
+        supportsTemporaryAttachments: true,
+        contextHash: `context-${sendLanguage}`,
+        body: sendLanguage === "en" ? "Please review the attached documents." : "يرجى مراجعة المرفقات.",
+        generatedDocuments: [inspection],
+      }),
+    }));
+    show();
+    expect(await screen.findByRole("heading", { name: "نماذج إرسال المهندس" })).toBeVisible();
+    const englishPreview = await screen.findByLabelText("معاينة الرسالة");
+    expect(englishPreview).toHaveAttribute("lang", "en");
+    expect(englishPreview).toHaveAttribute("dir", "ltr");
+    expect(api.prepare).toHaveBeenLastCalledWith("claim", undefined, "en", { templateId: "inspection_status", recipientMode: "engineer" });
+    await waitFor(() => expect(api.build).toHaveBeenCalledWith(inspection, "en"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "damage-original.jpg" }));
+    fireEvent.change(screen.getByLabelText("ملاحظة إضافية للمهندس"), { target: { value: "راجع أضرار الباب" } });
+    const device = new File(["%PDF synthetic"], "device.pdf", { type: "application/pdf" });
+    fireEvent.change(screen.getByLabelText("إضافة ملفات من الجهاز"), { target: { files: [device] } });
+
+    fireEvent.keyDown(screen.getByRole("button", { name: "لغة الإرسال: الإنجليزية" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "العربية" }));
+
+    const arabicPreview = await screen.findByLabelText("معاينة الرسالة");
+    expect(arabicPreview).toHaveAttribute("lang", "ar");
+    expect(arabicPreview).toHaveAttribute("dir", "rtl");
+    expect(arabicPreview).toHaveTextContent("يرجى مراجعة المرفقات. راجع أضرار الباب");
+    expect(api.prepare).toHaveBeenLastCalledWith("claim", "visit", "ar", { templateId: "inspection_status", recipientMode: "engineer" });
+    expect(screen.getByRole("checkbox", { name: "damage-original.jpg" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "claim-original.pdf" })).toBeChecked();
+    expect(screen.getByText("device.pdf")).toBeVisible();
+    await waitFor(() => expect(api.build).toHaveBeenCalledWith(inspection, "ar"));
+
+    await act(async () => { await i18n.changeLanguage("en"); });
+    expect(screen.getByLabelText("Email preview")).toHaveAttribute("lang", "ar");
+    expect(api.prepare).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    fireEvent.click(sendButton());
+
+    await screen.findByText(/Sending was confirmed/);
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      language: "ar", contextHash: "context-ar", selectedAttachmentIds: ["doc", inspection.id], note: "راجع أضرار الباب",
+      temporaryAttachments: [expect.objectContaining({ fileName: "device.pdf" })],
+      generatedPdfs: [expect.objectContaining({ id: inspection.id })],
+    }));
+    expect(screen.getByRole("button", { name: "Send language: Arabic" })).toBeDisabled();
+  });
+
   it("starts priority originals, signed intake and estimate checked while financial and technical files remain selectable", async () => {
     const kinds = ["signed_intake", "repair_estimate", "quote", "invoice", "work_order"] as const;
     api.prepare.mockResolvedValue({ ok: true, packet: packet({ attachments: [...packet().attachments, ...kinds.map(kind => ({
@@ -224,7 +368,7 @@ describe("engineer packet review and send", () => {
     api.build.mockResolvedValue(new Blob([new Uint8Array(3 * 1024 * 1024)], { type: "application/pdf" }));
     api.prepare.mockResolvedValue({ ok: true, packet: packet({ generatedDocuments: [1, 2, 3].map(id => ({ id: `entry:${id}`, kind: "signed_intake", sourceKind: "intake_receipt", sourceId: String(id), sourceHash: `hash-${id}`,
       fileName: `entry-${id}.pdf`, mimeType: "application/pdf", renderer: "vehicle_entry", data: {}, defaultSelected: true })) }) });
-    show(); await screen.findByText(/generated PDFs together to 8 MB/);
+    show(); await screen.findByText(/Device files and generated PDFs share an 8 MB limit/);
     expect(sendButton()).toBeDisabled();
     await act(async () => { fireEvent.click(screen.getByRole("checkbox", { name: "entry-3.pdf" })); });
     await waitFor(() => expect(sendButton()).toBeEnabled());

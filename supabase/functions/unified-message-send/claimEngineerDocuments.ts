@@ -1,9 +1,10 @@
 import { claimEmailControlled, claimEmailSourceText, type ClaimEmailSummaryField, type ClaimEmailTemplateId } from "./claimEngineerEmailTemplates.ts";
+import { validAttachmentMagic } from "./gmailAttachments.ts";
 type Row = Record<string, any>;
-export type ClaimEmailAttachmentKind = "source_document" | "vehicle_photo" | "repair_estimate" | "quote" | "invoice" | "work_order" | "signed_intake" | "technical_declaration";
+export type ClaimEmailAttachmentKind = "source_document" | "vehicle_photo" | "repair_estimate" | "quote" | "invoice" | "work_order" | "signed_intake" | "technical_declaration" | "inspection_report";
 export interface ClaimEmailGeneratedDocument {
   id: string; kind: ClaimEmailAttachmentKind; sourceKind: string; sourceId: string; sourceHash: string;
-  fileName: string; mimeType: "application/pdf"; renderer: "vehicle_entry" | "technical_declaration" | "work_order" | "estimate" | "quote" | "insurance_invoice" | "claim_estimate";
+  fileName: string; mimeType: "application/pdf"; renderer: "vehicle_entry" | "technical_declaration" | "work_order" | "estimate" | "quote" | "insurance_invoice" | "claim_estimate" | "inspection_report";
   data: Row; defaultSelected: boolean;
 }
 const MAX = 500;
@@ -12,6 +13,52 @@ const fail = (code: string): never => { throw Object.assign(new Error(code), { c
 const safeFile = (value: unknown) => String(value || "Document").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 150);
 const record = (value: unknown): Row => value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 const array = (value: unknown): Row[] => Array.isArray(value) ? value.filter(row => row && typeof row === "object" && !Array.isArray(row)) : [];
+const reportText = (value: unknown) => typeof value === "string" || typeof value === "number" ? String(value) : "";
+
+function inlineInspectionImage(value: unknown): value is string {
+  // The generated form only embeds saved image bytes. Previously stored URLs
+  // are represented by the separately scoped original vehicle attachments.
+  if (typeof value !== "string") return false;
+  const comma = value.indexOf(",");
+  if (comma < 0) return false;
+  const mime = /^data:(image\/(?:png|jpeg|webp));base64$/i.exec(value.slice(0, comma))?.[1]?.toLowerCase();
+  if (!mime) return false;
+  const encoded = value.slice(comma + 1);
+  if (!encoded.length || encoded.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false;
+  return validAttachmentMagic(Uint8Array.from(atob(encoded.slice(0, 16)), character => character.charCodeAt(0)), mime);
+}
+
+function inspectionFormData(report: Row): { data: Row; hasExternalPhotos: boolean } {
+  const fields = ["reportNo", "date", "claimNo", "regNo", "gatePass", "garageName", "makeModel", "modelYear",
+    "area", "type", "workshopGrade", "insuranceCompany", "remarks", "surveyorName"] as const;
+  let hasExternalPhotos = false;
+  const savedImages = (references: unknown) => (Array.isArray(references) ? references : []).filter((reference): reference is string => {
+    if (typeof reference === "string" && /^https?:\/\//i.test(reference.trim())) hasExternalPhotos = true;
+    return inlineInspectionImage(reference);
+  });
+  const data = {
+    ...Object.fromEntries(fields.map(field => [field, reportText(report[field])])),
+    sections: array(report.sections).map(section => ({
+      titleAr: reportText(section.titleAr),
+      titleEn: reportText(section.titleEn),
+      items: array(section.items).map(item => ({
+        key: reportText(item.key),
+        ar: reportText(item.ar),
+        en: reportText(item.en),
+        repair: item.repair === true,
+        suspect: item.suspect === true,
+        replace: item.replace === true,
+        comment: reportText(item.comment),
+        highlights: array(item.highlights).filter(mark => Number.isInteger(mark.start) && Number.isInteger(mark.end)
+          && ["blue", "yellow", "red"].includes(mark.color)).map(({ start, end, color }) => ({ start, end, color })),
+      })),
+    })),
+    annotatedImages: savedImages(Array.isArray(report.annotatedImages) && report.annotatedImages.length
+      ? report.annotatedImages : [report.annotatedImageDataUrl]),
+    photos: savedImages(report.photos),
+  };
+  return { data, hasExternalPhotos };
+}
 async function many(query: any): Promise<Row[]> {
   const result = await query.limit(MAX + 1);
   if (result.error || !Array.isArray(result.data)) fail("claim_email_document_unavailable");
@@ -53,7 +100,7 @@ export async function expandClaimEmailDocuments(input: {
   const [quoteRows, estimateItems, inspectionRows] = await Promise.all([
     orderIds.length ? many(caller.from("sales_documents").select("*", { count: "exact" }).eq("tenant_id", tenantId).eq("doc_type", "quote").in("work_order_id", orderIds).is("deleted_at", null).is("archived_at", null)) : Promise.resolve([]),
     estimates.length ? many(caller.from("estimate_items").select("*", { count: "exact" }).eq("tenant_id", tenantId).in("estimate_id", estimates.map(estimate => estimate.id))) : Promise.resolve([]),
-    UUID.test(claim.inspection_id || "") ? many(caller.from("inspections").select("id,tenant_id,inspection_code,inspection_date,inspection_kind,job_order_id,notes,status,updated_at,entry_link:details->>vehicleEntryId,claim_link:details->>claimId,report_number:details->insuranceInspectionReport->>reportNo,report_remarks:details->insuranceInspectionReport->>remarks,report_sections:details->insuranceInspectionReport->sections", { count: "exact" }).eq("tenant_id", tenantId).eq("id", claim.inspection_id).eq("inspection_kind", "insurance")) : Promise.resolve([]),
+    UUID.test(claim.inspection_id || "") ? many(caller.from("inspections").select("id,tenant_id,inspection_code,inspection_date,inspection_kind,job_order_id,notes,status,updated_at,entry_link:details->>vehicleEntryId,claim_link:details->>claimId,report:details->insuranceInspectionReport", { count: "exact" }).eq("tenant_id", tenantId).eq("id", claim.inspection_id).eq("inspection_kind", "insurance")) : Promise.resolve([]),
   ]);
   cleanRows(quoteRows, tenantId); cleanRows(estimateItems, tenantId); cleanRows(inspectionRows, tenantId); estimateItems.sort((a, b) => a.id.localeCompare(b.id));
   const quotes = quoteRows.filter(row => row.doc_type === "quote" && orderIds.includes(row.work_order_id) && !["cancelled", "archived"].includes(row.status)).sort((a, b) => a.id.localeCompare(b.id));
@@ -63,10 +110,10 @@ export async function expandClaimEmailDocuments(input: {
     if (entryLink || claimLink) return entryLink === entry.id && claimLink === claim.id;
     return canonicalVisit && row.job_order_id && orderIds.includes(row.job_order_id);
   });
-  const fixtureReport = record(record(inspection?.details).insuranceInspectionReport);
-  const inspectionReport = { reportNo: inspection?.report_number ?? fixtureReport.reportNo, remarks: inspection?.report_remarks ?? fixtureReport.remarks, sections: inspection?.report_sections ?? fixtureReport.sections };
+  const inspectionReport = record(inspection?.report ?? record(inspection?.details).insuranceInspectionReport);
   const generated: ClaimEmailGeneratedDocument[] = [], stored: any[] = [], warnings: string[] = [];
-  const sourceRows = { orders, estimates, invoices: validInvoices, quotes, estimateItems, inspection: inspection ? { id: inspection.id, updated_at: inspection.updated_at, status: inspection.status, report: inspectionReport } : null };
+  const inspectionSource = inspection ? { id: inspection.id, updated_at: inspection.updated_at, status: inspection.status } : null;
+  const sourceRows = { orders, estimates, invoices: validInvoices, quotes, estimateItems, inspection: inspectionSource };
   async function descriptor(id: string, kind: ClaimEmailAttachmentKind, sourceKind: string, source: Row, renderer: ClaimEmailGeneratedDocument["renderer"], data: Row, name: string, checked = claimEmailPriority(kind)) {
     if (new TextEncoder().encode(JSON.stringify(data)).length > 8 * 1024 * 1024) fail("claim_email_document_source_too_large");
     generated.push({ id, kind, sourceKind, sourceId: source.id, sourceHash: await input.hash({ source, data, language, entryId: entry.id }), renderer, data, fileName: safeFile(name) + ".pdf", mimeType: "application/pdf", defaultSelected: checked });
@@ -74,6 +121,16 @@ export async function expandClaimEmailDocuments(input: {
   // Never synthesize a signature by merging current live fields with old ink.
   if (input.signedEntry && input.frozenReceiptId) await descriptor("entry:" + input.frozenReceiptId, "signed_intake", "intake_receipt", { id: input.frozenReceiptId, intake_revision: entry.intake_revision, frozenEntry: input.signedEntry }, "vehicle_entry", { entry: input.signedEntry, entryNumber: entry.entry_number }, "Signed-Vehicle-Entry-" + entry.entry_number, true);
   if (input.technical) generated.push({ id: "technical:" + input.technical.id, kind: "technical_declaration", sourceKind: "technical_declaration", sourceId: input.technical.id, sourceHash: input.technical.sourceHash, renderer: "technical_declaration", data: { formData: input.technical.formData, entryNumber: entry.entry_number }, fileName: input.technical.fileName, mimeType: "application/pdf", defaultSelected: input.defaultTechnical });
+  if (inspectionSource && typeof inspectionReport.reportNo === "string" && inspectionReport.reportNo.trim() && Array.isArray(inspectionReport.sections)) {
+    const { data: report, hasExternalPhotos } = inspectionFormData(inspectionReport);
+    if (new TextEncoder().encode(JSON.stringify(report)).length > 8 * 1024 * 1024) {
+      warnings.push("claim_email_inspection_report_too_large");
+    } else {
+      await descriptor("inspection:" + inspectionSource.id, "inspection_report", "inspection", inspectionSource, "inspection_report",
+        report, "Inspection-" + inspectionReport.reportNo, input.templateId === "inspection_status");
+      if (hasExternalPhotos) warnings.push("claim_email_inspection_report_external_photos");
+    }
+  }
 
   // Only PDFs explicitly indexed to this claim/visit are eligible archives.
   // Cash/expense categories and any other visit's media are never adopted.

@@ -1,4 +1,4 @@
-import { handleClaimEngineerEmailAction, type ClaimEngineerResolver } from "./claimEngineerEmail.ts";
+import { CLAIM_ENGINEER_TEMPORARY_SEND_ACTION, handleClaimEngineerEmailAction, type ClaimEngineerResolver } from "./claimEngineerEmail.ts";
 import { ClaimEmailError, CLAIM_EMAIL_REQUEST_BYTES, readBoundedMessageJson } from "./gmailAttachments.ts";
 
 export interface MessageDependencies {
@@ -211,7 +211,7 @@ return async (req: Request) => {
 
     const parsed = await readBoundedMessageJson(req);
     const body = parsed.body;
-    if (body && typeof body === "object" && !Array.isArray(body) && ["prepare_claim_engineer_email", "send_claim_engineer_email"].includes(body.action)) {
+    if (body && typeof body === "object" && !Array.isArray(body) && ["prepare_claim_engineer_email", "send_claim_engineer_email", CLAIM_ENGINEER_TEMPORARY_SEND_ACTION].includes(body.action)) {
       return json(await handleClaimEngineerEmailAction({ admin, caller, profile, userId: userData.user.id, body, request, resolvePacket: resolveClaimEngineerPacket, rateAllowed: recipient => checkRateLimit(admin, profile.tenant_id, userData.user.id, "email", recipient) }));
     }
     if (parsed.byteLength>65536 || Number(req.headers.get("content-length")||0)>65536) return json({ok:false,error:"payload_too_large"},413);

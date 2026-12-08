@@ -41,9 +41,9 @@ function visit(stage: "arrived" | "approved", revision: number, persisted = true
   };
 }
 
-function renderPanel() {
+function renderPanel(presentation: "default" | "workspace" = "default") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  return render(<QueryClientProvider client={client}><MemoryRouter><VehicleVisitControlPanel entryId="entry-1" /></MemoryRouter></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><MemoryRouter><VehicleVisitControlPanel entryId="entry-1" presentation={presentation} /></MemoryRouter></QueryClientProvider>);
 }
 
 beforeEach(async () => {
@@ -57,6 +57,21 @@ beforeEach(async () => {
 });
 
 describe("vehicle visit transition panel", () => {
+  it("uses a lightweight shared workspace projection while preserving stages and primary approval", async () => {
+    mocks.profile = { tenant_id: "tenant-1", user_id: "user-1", role: "manager" }; mocks.roles = ["manager"];
+    const pending: any = visit("arrived", 0);
+    pending.operationalStage = "arrived"; pending.entry.tenant_id = "tenant-1"; pending.entry.claim.status = "pending";
+    mocks.detail.mockResolvedValue(pending);
+    renderPanel("workspace");
+    await screen.findByRole("button", { name: i18n.t("vehicleVisitWorkspace.approval") });
+    expect(mocks.detail).toHaveBeenCalledWith("entry-1", { includeOperationalFile: false });
+    expect(screen.getByRole("list", { name: i18n.t("vehicleVisit.stage") })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: i18n.t("vehicleVisit.operationalFile") })).toBeNull();
+    expect(screen.queryByText(i18n.t("vehicleVisit.insuranceFlow"))).toBeNull();
+    const cancellation = screen.getByRole("button", { name: i18n.t("vehicleVisitWorkspace.cancelClaim") });
+    expect(cancellation.closest("details")).not.toHaveAttribute("open");
+    expect(mocks.advance).not.toHaveBeenCalled();
+  });
   it('uses the existing location choices to open a fresh audited manager correction at a later stage and hides the old blocked Back action',async()=>{
     mocks.profile={tenant_id:'tenant-1',user_id:'user-1',role:'manager'};mocks.roles=['manager'];
     const ready:any={...visit('approved',2),stage:'ready',operationalStage:'ready'};ready.workflow.stage='ready';ready.entry.work_order.status='completed';
@@ -76,7 +91,7 @@ describe("vehicle visit transition panel", () => {
     fireEvent.click(next);await screen.findByText('Canonical vehicle handover form');
     expect(mocks.advance).not.toHaveBeenCalled();
   });
-  it('routes a historical ready/received conflict to explicit work-order review, never automatic delivery',async()=>{
+  it.each(['default','workspace'] as const)('routes a historical ready/received conflict to explicit work-order review in %s, never automatic delivery',async(presentation)=>{
     const ready:any={...visit('approved',2),stage:'ready',operationalStage:'ready'};ready.workflow.stage='ready';
     Object.assign(ready.entry,{tenant_id:'tenant-1',work_order_id:'order-1'});
     Object.assign(ready.entry.work_order,{status:'received',work_completed_at:'2026-07-30T00:00:00Z',tenant_id:'tenant-1',vehicle_entry_id:'entry-1',claim_id:'claim-1',work_order_type:'insurance'});

@@ -14,13 +14,31 @@ vi.mock("html5-qrcode", () => ({ Html5Qrcode: class {
   scanFile(file: File, show: boolean) { return scanner.file(file, show); }
 } }));
 import VehicleIntakeReceiptCheck from "@/components/vehicle-entry/VehicleIntakeReceiptCheck";
-function show() {
+function show(showMissingReceiptHelp = false) {
   const changed = vi.fn(); const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><VehicleIntakeReceiptCheck entryId="visit" onChange={changed} /></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><VehicleIntakeReceiptCheck entryId="visit" onChange={changed} showMissingReceiptHelp={showMissingReceiptHelp} /></QueryClientProvider>);
   return changed;
 }
 beforeEach(async () => { vi.clearAllMocks(); scanner.start.mockReset().mockResolvedValue(undefined); scanner.stop.mockResolvedValue(undefined); scanner.file.mockReset(); scanner.decoded = null; await i18n.changeLanguage("en"); api.permissions.mockResolvedValue({ Verify: true, Deliver: true, "Legacy exception": true }); api.context.mockResolvedValue({ required: true, receipts: [] }); });
 describe("receipt verification and legacy exception controls", () => {
+  it("links to the exact visit when the current intake has no usable receipt, preserving the handover tab", async () => {
+    api.context.mockResolvedValue({ entry_id: "visit", required: true, revision: 2, receipts: [
+      { status: "issued", revision: 1 }, { status: "cancelled", revision: 2 },
+    ] });
+    const changed = show(true);
+    expect(await screen.findByRole("status")).toHaveTextContent("There is no valid intake receipt for the current revision");
+    const link = screen.getByRole("link", { name: "Open intake visit in a new tab" });
+    expect(link).toHaveAttribute("href", "/vehicle-entry/visit");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(changed).not.toHaveBeenCalled();
+    expect(api.verify).not.toHaveBeenCalled();
+  });
+  it("does not show missing-receipt help when the current revision has an issued receipt", async () => {
+    api.context.mockResolvedValue({ entry_id: "visit", required: true, revision: 2, receipts: [{ status: "issued", revision: 2 }] });
+    show(true);
+    await waitFor(() => expect(api.context).toHaveBeenCalledWith("visit"));
+    expect(screen.queryByRole("link", { name: "Open intake visit in a new tab" })).toBeNull();
+  });
   it("labels an unsigned new delivery by its saved workflow exception rather than an invented legacy date", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><VehicleIntakeReceiptCheck entryId="new-visit" readOnly workflowRequirementOverrideId="saved-audit-proof" onChange={vi.fn()} /></QueryClientProvider>);

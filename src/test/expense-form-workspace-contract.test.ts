@@ -24,7 +24,10 @@ vi.mock("react-router-dom", () => ({
 }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: () => { throw new Error("Unexpected cloud read in the isolated form test"); } } }));
 vi.mock("@/lib/vehicleVisitLifecycle", () => ({ getVehicleVisitDetail: vi.fn() }));
-vi.mock("@/lib/documentExtraction/config", () => ({ isDocumentEngineEnabled: () => false }));
+vi.mock("@/lib/documentExtraction/config", async original => ({
+  ...await original<typeof import("@/lib/documentExtraction/config")>(),
+  isDocumentEngineEnabled: () => false,
+}));
 vi.mock("@/lib/documentExtraction/persistence", () => ({ getDocumentAttachment: vi.fn(), linkDocumentFile: vi.fn() }));
 vi.mock("@/lib/documentExtraction/expenseDraft", () => ({ buildExpenseReceiptSuggestion: vi.fn() }));
 vi.mock("@/components/suppliers/SupplierPicker", () => ({ default: () => null }));

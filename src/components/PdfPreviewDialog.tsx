@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +40,8 @@ interface PdfPreviewDialogProps {
   recipientName?: string;
   /** Public customers can download their own document without staff messaging controls. */
   allowShare?: boolean;
+  allowDataExport?: boolean;
+  documentOptions?: ReactNode;
 }
 
 const ZOOM_STEPS = [0.5, 0.65, 0.8, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -66,6 +68,8 @@ export default function PdfPreviewDialog({
   recipientPhone,
   recipientName,
   allowShare = true,
+  allowDataExport = true,
+  documentOptions,
 }: PdfPreviewDialogProps) {
   const { t, i18n } = useTranslation();
   const en = !!i18n.language?.startsWith("en");
@@ -88,11 +92,12 @@ export default function PdfPreviewDialog({
     saved: boolean;
     pending: Promise<void> | null;
   } | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
   const previewFrameRef = useRef<HTMLIFrameElement>(null);
   const pageOffsetsRef = useRef<number[]>([0]);
 
   const safeName = (fileName || title).replace(/[^A-Za-z0-9._\u0600-\u06FF-]/g, "_");
+  const documentReady = Boolean(htmlContent.trim());
   const effectiveZoom = zoom === FIT_ZOOM ? fitScale : zoom;
   const orientation = detectOrientation(htmlContent);
   const PREVIEW_WIDTH = orientation === "landscape" ? A4_LANDSCAPE_W : A4_PORTRAIT_W;
@@ -158,20 +163,20 @@ export default function PdfPreviewDialog({
   }, [open, htmlContent, PREVIEW_PAGE_HEIGHT]);
 
   useEffect(() => {
-    if (!open) return;
-    const root = scrollRef.current;
-    if (!root) return;
+    if (!open || !scrollRoot) return;
 
     const updateFit = () => {
-      const available = Math.max(320, root.clientWidth - 32);
-      setFitScale(Math.min(1.25, Math.max(0.35, available / PREVIEW_WIDTH)));
+      if (scrollRoot.clientWidth > 0) {
+        const available = Math.max(1, scrollRoot.clientWidth - 32);
+        setFitScale(Math.min(1.25, available / PREVIEW_WIDTH));
+      }
     };
 
     updateFit();
     const ro = new ResizeObserver(updateFit);
-    ro.observe(root);
+    ro.observe(scrollRoot);
     return () => ro.disconnect();
-  }, [open, PREVIEW_WIDTH]);
+  }, [open, PREVIEW_WIDTH, scrollRoot]);
 
   // Opening, browsing and changing callbacks must never write to the archive.
   // A fresh session also prevents an older export from saving a newly viewed doc.
@@ -213,11 +218,10 @@ export default function PdfPreviewDialog({
 
   // تتبّع الصفحة الحالية أثناء التمرير
   useEffect(() => {
-    const root = scrollRef.current;
-    if (!root) return;
+    if (!scrollRoot) return;
 
     const onScroll = () => {
-      const docTop = root.scrollTop / effectiveZoom + 120;
+      const docTop = scrollRoot.scrollTop / effectiveZoom + 120;
       let cur = 1;
       pageOffsetsRef.current.forEach((offset, idx) => {
         if (offset <= docTop) cur = idx + 1;
@@ -225,9 +229,9 @@ export default function PdfPreviewDialog({
       if (cur !== currentPage) setCurrentPage(cur);
     };
 
-    root.addEventListener("scroll", onScroll, { passive: true });
-    return () => root.removeEventListener("scroll", onScroll);
-  }, [effectiveZoom, currentPage, pageCount]);
+    scrollRoot.addEventListener("scroll", onScroll, { passive: true });
+    return () => scrollRoot.removeEventListener("scroll", onScroll);
+  }, [effectiveZoom, currentPage, pageCount, scrollRoot]);
 
   useEffect(() => {
     if (!open) {
@@ -256,10 +260,8 @@ export default function PdfPreviewDialog({
   const goPage = useCallback((n: number) => {
     const idx = Math.max(1, Math.min(pageCount, n));
     const offset = pageOffsetsRef.current[idx - 1] ?? 0;
-    if (scrollRef.current) {
-      scrollRef.current.scrollTo({ top: Math.max(0, offset * effectiveZoom - 16), behavior: "smooth" });
-    }
-  }, [pageCount, effectiveZoom]);
+    scrollRoot?.scrollTo({ top: Math.max(0, offset * effectiveZoom - 16), behavior: "smooth" });
+  }, [pageCount, effectiveZoom, scrollRoot]);
 
   const ensurePdfBlob = useCallback(async () => {
     if (pdfBlob) return pdfBlob;
@@ -376,7 +378,7 @@ export default function PdfPreviewDialog({
       <DialogContent
         className={`bg-card border-border p-0 gap-0 flex flex-col ${
           fullscreen ? "max-w-[100vw] w-[100vw] h-[100vh] rounded-none" : "max-w-5xl w-[95vw] h-[90vh]"
-        }`}
+        }${documentOptions ? " [&>button]:hidden" : ""}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-secondary/40 shrink-0 gap-2">
@@ -417,7 +419,7 @@ export default function PdfPreviewDialog({
             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setFullscreen((f) => !f)} title={fullscreen ? (en ? "Exit full screen" : "تصغير") : (en ? "Full screen" : "ملء الشاشة")}>
               {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </Button>
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onOpenChange(false)} title={en ? "Close" : "إغلاق"}>
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onOpenChange(false)} aria-label={en ? "Close" : "إغلاق"} title={en ? "Close" : "إغلاق"}>
               <X size={15} />
             </Button>
           </div>
@@ -467,43 +469,46 @@ export default function PdfPreviewDialog({
               recipientName={recipientName}
               defaultMessage={recipientName ? (en ? `Hello ${recipientName},\nHere is ${title}.` : `مرحباً ${recipientName}،\nإليك ${title}.`) : ""}
             />}
-            <Button variant="ghost" size="sm" className="h-7 gap-1.5" onClick={handlePrint} disabled={pdfGenerating} title={en ? "Generate and print PDF" : "إنشاء ملف PDF ثم طباعته"}>
+            <Button variant="ghost" size="sm" className="h-7 gap-1.5" onClick={handlePrint} disabled={pdfGenerating || !documentReady} title={en ? "Generate and print PDF" : "إنشاء ملف PDF ثم طباعته"}>
               <Printer size={14} />
               <span className="text-xs">{en ? "Print PDF" : "طباعة PDF"}</span>
             </Button>
-            <Button variant="ghost" size="sm" className="h-7 gap-1.5" onClick={handleDownload} disabled={pdfGenerating}>
+            <Button variant="ghost" size="sm" className="h-7 gap-1.5" onClick={handleDownload} disabled={pdfGenerating || !documentReady}>
               {pdfGenerating ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
               <span className="text-xs">{en ? "Download PDF" : "تنزيل PDF"}</span>
             </Button>
-            <Button variant="ghost" size="sm" className="h-7 gap-1.5" onClick={handleExportData} title={en ? "Download the document content as HTML" : "تنزيل محتوى المستند كملف HTML دون تحويله إلى صورة PDF"}>
+            {allowDataExport && <Button variant="ghost" size="sm" className="h-7 gap-1.5" disabled={!documentReady} onClick={handleExportData} title={en ? "Download the document content as HTML" : "تنزيل محتوى المستند كملف HTML دون تحويله إلى صورة PDF"}>
               <FileCode2 size={14} />
               <span className="text-xs">{en ? "Export document data" : "تصدير البيانات فقط"}</span>
-            </Button>
+            </Button>}
           </div>
         </div>
 
+        {documentOptions && <div className="shrink-0 border-b border-border px-3 py-2">{documentOptions}</div>}
+
         {/* Body */}
-        <div ref={scrollRef} className="flex-1 min-h-0 overflow-auto bg-neutral-200 dark:bg-neutral-900 relative">
+        <div ref={setScrollRoot} className="flex-1 min-h-0 overflow-auto bg-neutral-200 dark:bg-neutral-900 relative">
           {error && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 px-3 py-2 rounded-md border border-destructive/30 bg-card/95 text-xs text-destructive shadow">
               {error}
             </div>
           )}
 
-          <div className="flex justify-center py-4 px-2">
+          {documentReady && <div className="flex w-max min-w-full justify-center py-4 px-2">
             <div
-              className="relative"
+              className="relative shrink-0"
               style={{
                 width: PREVIEW_WIDTH * effectiveZoom,
                 height: frameHeight * effectiveZoom,
               }}
             >
               <div
+                className="absolute left-0 top-0"
                 style={{
                   width: PREVIEW_WIDTH,
                   height: frameHeight,
                   transform: `scale(${effectiveZoom})`,
-                  transformOrigin: "top center",
+                  transformOrigin: "top left",
                 }}
               >
                 <iframe
@@ -518,7 +523,7 @@ export default function PdfPreviewDialog({
                 />
               </div>
             </div>
-          </div>
+          </div>}
         </div>
       </DialogContent>
     </Dialog>

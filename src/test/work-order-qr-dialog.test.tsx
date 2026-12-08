@@ -7,7 +7,7 @@ const api=vi.hoisted(()=>({read:vi.fn(),ensure:vi.fn(),print:vi.fn(),language:"a
 vi.mock("@/lib/safePdfWindow", () => ({ openAndPrintWindow: api.print }));
 vi.mock("@/lib/customerPortalTokens", () => ({readCustomerPortalToken:api.read,ensureCustomerPortalToken:api.ensure,buildCustomerPortalUrl:(token:string)=>token?`https://example.test/customer/vehicle/${token}`:""}));
 vi.mock("@/contexts/AuthContext",()=>({useAuth:()=>({profile:{tenant_id:"tenant"}})}));
-vi.mock("react-i18next",()=>({useTranslation:()=>({i18n:{language:api.language}})}));
+vi.mock("react-i18next",()=>({useTranslation:()=>({t:(key:string)=>key==="common.close"?(api.language==="en"?"Close":"إغلاق"):key,i18n:{language:api.language,dir:()=>api.language==="en"?"ltr":"rtl"}})}));
 import QrLabel from "@/components/workorders/QrLabel";
 const order = { id: "WO-C-26-0001", cloudId: "11111111-1111-4111-8111-111111111111", workOrderType: "general_customer", plate: "QA 123", vehicleType: "Synthetic", model: "Audit", year: "2026", phone: "99990000", trackingToken: "legacy-token" } as WorkOrder;
 function show(onClose=vi.fn()) { const client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}}); return render(<QueryClientProvider client={client}><QrLabel order={order} open onClose={onClose}/></QueryClientProvider>); }
@@ -19,7 +19,7 @@ it("opens a read-only canonical QR with retained print controls and working clos
   await waitFor(()=>expect(dialog.querySelector("svg#qr-svg-WO-C-26-0001")).not.toBeNull());
   expect(screen.getByText(order.plate)).toBeDefined();expect(screen.getByRole("button",{name:"طباعة الملصق"})).toBeEnabled();
   expect(api.ensure).not.toHaveBeenCalled();expect(screen.queryByText(/99990000/)).toBeNull();expect(errors).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button",{name:"إغلاق"}));expect(onClose).toHaveBeenCalledOnce();errors.mockRestore();
+  fireEvent.click(screen.getAllByRole("button",{name:"إغلاق"})[0]);expect(onClose).toHaveBeenCalledOnce();errors.mockRestore();
 });
 it("does not fall back to a legacy token or create a portal before explicit preparation",async()=>{
   api.read.mockResolvedValue(null);show();

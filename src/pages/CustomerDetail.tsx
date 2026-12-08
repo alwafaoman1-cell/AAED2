@@ -1196,8 +1196,8 @@ export default function CustomerDetail() {
       <DepositFormDialog open={depositOpen} onOpenChange={setDepositOpen}
         customerName={customer.name} customerPhone={customer.phone}
         vehiclePlates={vehicles.map((v) => v.plate)} />
-      <QuickQuoteDialog open={quoteOpen} onOpenChange={setQuoteOpen}
-        customerName={customer.name} customerPhone={customer.phone} />
+      <QuickQuoteDialog key={customer.id} open={quoteOpen} onOpenChange={setQuoteOpen}
+        customerId={customer.id} customerName={customer.name} customerPhone={customer.phone} />
       <CreditNoteFormDialog open={creditOpen} onOpenChange={setCreditOpen}
         customer={{ name: customer.name, phone: customer.phone }} initial={editingCredit} />
       <AppointmentFormDialog open={appointmentOpen} onOpenChange={setAppointmentOpen}

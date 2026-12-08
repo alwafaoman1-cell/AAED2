@@ -1,5 +1,5 @@
 import { resolveClaimEngineerPacket } from "./claimEngineerPacket.ts";
-import { buildClaimEmailMime, checkedEmail, checkedFilename, ClaimEmailError, CLAIM_EMAIL_LIMIT_BYTES, CLAIM_EMAIL_GENERATED_TOTAL_BYTES, decodeTechnicalPdf, hasControlCharacters, refreshGmailToken, sendGmailMime, sha256Hex, validAttachmentMagic, type EmailBinaryAttachment } from "./gmailAttachments.ts";
+import { buildClaimEmailMime, checkedEmail, checkedFilename, ClaimEmailError, CLAIM_EMAIL_LIMIT_BYTES, CLAIM_EMAIL_GENERATED_TOTAL_BYTES, decodeTechnicalPdf, decodeTemporaryClaimEmailAttachments, hasControlCharacters, refreshGmailToken, sendGmailMime, sha256Hex, validAttachmentMagic, type EmailBinaryAttachment } from "./gmailAttachments.ts";
 import { claimEmailBody, claimEmailTemplateId, CLAIM_EMAIL_OWNER_TEST_ADDRESS } from "./claimEngineerEmailTemplates.ts";
 
 export type ClaimEngineerResolver = typeof resolveClaimEngineerPacket;
@@ -11,6 +11,7 @@ type ActionContext = {
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ACTION = "claim_engineer_email";
+export const CLAIM_ENGINEER_TEMPORARY_SEND_ACTION = "send_claim_engineer_email_with_temporary_attachments";
 
 async function gmailConfiguration(admin: any, tenantId: string) {
   const result = await admin.from("tenant_integrations").select("enabled,config,secrets").eq("tenant_id", tenantId).eq("provider", "gmail").maybeSingle();
@@ -69,12 +70,14 @@ export async function handleClaimEngineerEmailAction(ctx: ActionContext): Promis
     if (body.language !== "en" && body.language !== "ar") throw new ClaimEmailError("claim_email_invalid_language");
     const language: "ar" | "en" = body.language;
     const templateId = claimEmailTemplateId(body.template_id);
+    const temporarySend = body.action === CLAIM_ENGINEER_TEMPORARY_SEND_ACTION;
+    if (!temporarySend && body.temporary_attachments !== undefined) throw new ClaimEmailError("claim_email_temporary_attachment_invalid");
     if (body.test_mode !== undefined && typeof body.test_mode !== "boolean") throw new ClaimEmailError("claim_email_invalid_recipient_mode");
     const recipientMode = body.recipient_mode ?? (body.test_mode === true ? "owner_test" : "engineer");
     if (!["engineer", "owner_test"].includes(recipientMode) || (recipientMode === "owner_test" && body.test_mode !== true) || (recipientMode === "engineer" && body.test_mode === true)) throw new ClaimEmailError("claim_email_invalid_recipient_mode");
     const testMode = recipientMode === "owner_test";
     if (testMode && profile.role !== "admin") throw new ClaimEmailError("claim_email_owner_test_forbidden");
-    if (testMode && body.action === "send_claim_engineer_email" && body.confirm_owner_test !== true) throw new ClaimEmailError("claim_email_owner_test_confirmation_required");
+    if (testMode && (body.action === "send_claim_engineer_email" || temporarySend) && body.confirm_owner_test !== true) throw new ClaimEmailError("claim_email_owner_test_confirmation_required");
     const resolveInput = { admin, caller, tenantId, claimId: body.claim_id, entryId: body.entry_id || undefined, language, role: profile.role, templateId, testMode };
     const resolvedPacket = await (ctx.resolvePacket || resolveClaimEngineerPacket)(resolveInput);
     const configuration = await gmailConfiguration(admin, tenantId);
@@ -84,8 +87,8 @@ export async function handleClaimEngineerEmailAction(ctx: ActionContext): Promis
     const packet = { ...resolvedPacket, templateId, recipient: testMode ? { id: "owner_test", name: "Owner", email: CLAIM_EMAIL_OWNER_TEST_ADDRESS } : resolvedPacket.recipient, recipientMode, ownerTestAllowed };
     // The resolver has already enforced the saved engineer, claim and visit scope.
     const recipientEmail = checkedEmail(packet.recipient.email);
-    if (body.action === "prepare_claim_engineer_email") return { ok: true, packet: { ...packet, gmail: configuration.safe, body: summary(packet, language), limitBytes: CLAIM_EMAIL_LIMIT_BYTES } };
-    if (body.action !== "send_claim_engineer_email") throw new ClaimEmailError("claim_email_invalid_action");
+    if (body.action === "prepare_claim_engineer_email") return { ok: true, packet: { ...packet, gmail: configuration.safe, body: summary(packet, language), limitBytes: CLAIM_EMAIL_LIMIT_BYTES, supportsTemporaryAttachments: true } };
+    if (body.action !== "send_claim_engineer_email" && !temporarySend) throw new ClaimEmailError("claim_email_invalid_action");
     if (!configuration.safe.enabled) throw new ClaimEmailError("claim_email_gmail_disabled");
     if (!configuration.safe.configured) throw new ClaimEmailError("claim_email_gmail_not_configured");
     if (typeof body.context_hash !== "string" || !HASH.test(body.context_hash) || body.context_hash !== packet.contextHash) throw new ClaimEmailError("claim_email_context_changed");
@@ -121,10 +124,18 @@ export async function handleClaimEngineerEmailAction(ctx: ActionContext): Promis
       attachments.push({ id: descriptor.id, fileName: checkedFilename(descriptor.fileName), mimeType: "application/pdf", bytes, sha256: hash });
     }
     if (!technicalDescriptor && body.technical_pdf != null) throw new ClaimEmailError("claim_email_context_changed");
-    if (!originals.length && !attachments.length) throw new ClaimEmailError("claim_email_empty_selection");
-    const expectedBytes = originals.reduce((sum, file) => sum + file.byteSize, 0) + attachments.reduce((sum, file) => sum + file.bytes.byteLength, 0);
+    const temporaryAttachments = temporarySend
+      ? await decodeTemporaryClaimEmailAttachments(body.temporary_attachments, CLAIM_EMAIL_GENERATED_TOTAL_BYTES - generatedBytes)
+      : [];
+    if (!originals.length && !attachments.length && !temporaryAttachments.length) throw new ClaimEmailError("claim_email_empty_selection");
+    const temporaryBytes = temporaryAttachments.reduce((sum, file) => sum + file.bytes.byteLength, 0);
+    const expectedBytes = originals.reduce((sum, file) => sum + file.byteSize, 0) + generatedBytes + temporaryBytes;
     if (!Number.isSafeInteger(expectedBytes) || expectedBytes > CLAIM_EMAIL_LIMIT_BYTES) throw new ClaimEmailError("claim_email_too_large");
-    key = "claim-engineer-email:v2:" + await sha256Hex(JSON.stringify({ tenantId, action: ACTION, contextHash: packet.contextHash, templateId, recipientMode, recipientEmail, selectedIds, note: note.trim(), language, generatedSources: selectedGenerated.map(file => ({ id: file.id, sourceHash: file.sourceHash })) }));
+    key = "claim-engineer-email:v2:" + await sha256Hex(JSON.stringify({
+      tenantId, action: ACTION, contextHash: packet.contextHash, templateId, recipientMode, recipientEmail, selectedIds, note: note.trim(), language,
+      generatedSources: selectedGenerated.map(file => ({ id: file.id, sourceHash: file.sourceHash })),
+      ...(temporaryAttachments.length ? { temporarySources: temporaryAttachments.map(file => JSON.stringify([file.fileName, file.mimeType, file.sha256])).sort() } : {}),
+    }));
     const existing = await currentDuplicate(admin, tenantId, key);
     if (existing) return existing;
     if (!await ctx.rateAllowed(recipientEmail)) throw new ClaimEmailError("rate_limited");
@@ -134,7 +145,7 @@ export async function handleClaimEngineerEmailAction(ctx: ActionContext): Promis
     const message = summary(packet, language) + (note.trim() ? "\n\n" + note.trim() : "");
     if (message.length > 16000) throw new ClaimEmailError("claim_email_message_too_long");
     const rfcMessageId = `<${key.replaceAll(":", "-")}@aaed2.invalid>`;
-    const mime = buildClaimEmailMime({ from: configuration.safe.fromEmail, to: recipientEmail, subject: packet.subject, text: message, messageId: rfcMessageId, attachments });
+    const mime = buildClaimEmailMime({ from: configuration.safe.fromEmail, to: recipientEmail, subject: packet.subject, text: message, messageId: rfcMessageId, attachments: [...attachments, ...temporaryAttachments] });
     // Refresh can fail without any possible delivery. Do it before reservation.
     const token = await refreshGmailToken(configuration.credentials, request);
     // Downloads and OAuth can take time. Fence saved engineer/visit/signature
@@ -155,12 +166,16 @@ export async function handleClaimEngineerEmailAction(ctx: ActionContext): Promis
       const source = originals.find(original => original.id === file.id);
       const generatedSource = selectedGenerated.find(descriptor => descriptor.id === file.id);
       return { id: file.id, file_name: file.fileName, mime_type: file.mimeType, file_size: file.bytes.byteLength, sha256: file.sha256, source_kind: source?.sourceKind || generatedSource?.sourceKind, source_id: source?.sourceId || generatedSource?.sourceId, storage_bucket: source?.bucket || null, storage_path: source?.storagePath || null, source_hash: generatedSource?.sourceHash || null, technical_source_hash: generatedSource?.kind === "technical_declaration" ? generatedSource.sourceHash : null };
-    }), total_attachment_bytes: attachments.reduce((sum, file) => sum + file.bytes.byteLength, 0), mime_bytes: mime.byteLength };
+    }), total_attachment_bytes: expectedBytes, mime_bytes: mime.byteLength,
+      ...(temporaryAttachments.length ? { temporary_attachment_count: temporaryAttachments.length } : {}) };
     const inserted = await admin.from("message_logs").insert({ tenant_id: tenantId, user_id: userId, created_by: userId, claim_id: packet.claimId, channel: "email", direction: "outbound", message_type: "document", template_key: ACTION, template_type: ACTION, recipient_email: recipientEmail, message, body: message, status: "queued", provider: "gmail", queued_at: new Date().toISOString(), idempotency_key: key, metadata }).select("id").single();
     if (inserted.error || !inserted.data?.id) { await updateKey("failed"); throw new ClaimEmailError("claim_email_log_unavailable"); }
     logId = inserted.data.id;
-    const savedAttachments = await admin.from("message_attachments").insert(metadata.attachments.map((file: any) => ({ tenant_id: tenantId, message_log_id: logId, storage_path: file.storage_path, file_name: file.file_name, mime_type: file.mime_type, file_size: file.file_size, attachment_type: file.mime_type.startsWith("image/") ? "image" : "document", direction: "outbound" })));
-    if (savedAttachments.error || (await updateKey("queued")).error) throw new ClaimEmailError("claim_email_log_unavailable");
+    if (metadata.attachments.length) {
+      const savedAttachments = await admin.from("message_attachments").insert(metadata.attachments.map((file: any) => ({ tenant_id: tenantId, message_log_id: logId, storage_path: file.storage_path, file_name: file.file_name, mime_type: file.mime_type, file_size: file.file_size, attachment_type: file.mime_type.startsWith("image/") ? "image" : "document", direction: "outbound" })));
+      if (savedAttachments.error) throw new ClaimEmailError("claim_email_log_unavailable");
+    }
+    if ((await updateKey("queued")).error) throw new ClaimEmailError("claim_email_log_unavailable");
     providerStarted = true;
     providerId = await sendGmailMime(mime, token, request);
     const saved = await admin.from("message_logs").update({ status: "sent", provider_message_id: providerId, sent_at: new Date().toISOString(), metadata: { ...metadata, provider_accepted: true }, provider_response: { status: "accepted", providerMessageId: providerId } }).eq("tenant_id", tenantId).eq("id", logId).in("status", ["pending", "queued"]).select("id,status,provider_message_id").maybeSingle();

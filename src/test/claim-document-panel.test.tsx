@@ -21,6 +21,7 @@ vi.mock("@/components/documents/DocumentScanner", () => ({
     <button type="button" onClick={() => void onExtract(new File(["%PDF-1.4"], "scan.pdf", { type: "application/pdf" }))}>mock scanned PDF</button>,
 }));
 vi.mock("@/components/ArchivedPdfPreviewDialog", () => ({ default: () => null }));
+vi.mock("@/components/documents/LinkedOperationalDocuments", () => ({ LinkedOperationalDocuments: () => null }));
 vi.mock("@/lib/uploadHtmlAsPdf", () => ({ claimDocLabel: (category: string) => category }));
 vi.mock("@/lib/vehicleMediaUrls", () => ({
   parseMediaStorageReference: (reference: string, bucket: string) => ({ bucket, path: reference }),

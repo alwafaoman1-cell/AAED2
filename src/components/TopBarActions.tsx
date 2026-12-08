@@ -3,10 +3,12 @@ import { RefreshCw, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/hooks/use-toast";
+import { useTranslation } from "react-i18next";
 
 const STORAGE_KEY = "hide_amounts_v1";
 
 export function HideAmountsToggle() {
+  const { t } = useTranslation();
   const [hidden, setHidden] = useState<boolean>(() => {
     try { return localStorage.getItem(STORAGE_KEY) === "1"; } catch { return false; }
   });
@@ -24,8 +26,8 @@ export function HideAmountsToggle() {
       size="icon"
       className="h-9 w-9"
       onClick={() => setHidden((v) => !v)}
-      title={hidden ? "إظهار الأرقام" : "إخفاء الأرقام"}
-      aria-label={hidden ? "إظهار الأرقام" : "إخفاء الأرقام"}
+      title={t(hidden ? "common.showAmounts" : "common.hideAmounts")}
+      aria-label={t(hidden ? "common.showAmounts" : "common.hideAmounts")}
     >
       {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
     </Button>
@@ -33,6 +35,7 @@ export function HideAmountsToggle() {
 }
 
 export function RefreshDataButton() {
+  const { t } = useTranslation();
   const qc = useQueryClient();
   const [spinning, setSpinning] = useState(false);
 
@@ -40,7 +43,7 @@ export function RefreshDataButton() {
     setSpinning(true);
     try {
       await qc.refetchQueries({ type: "active" });
-      toast({ title: "تم تحديث البيانات" });
+      toast({ title: t("common.dataRefreshed") });
     } catch {
       // fallback hard reload
       window.location.reload();
@@ -55,8 +58,8 @@ export function RefreshDataButton() {
       size="icon"
       className="h-9 w-9"
       onClick={handle}
-      title="تحديث البيانات"
-      aria-label="تحديث البيانات"
+      title={t("common.refreshData")}
+      aria-label={t("common.refreshData")}
     >
       <RefreshCw size={18} className={spinning ? "animate-spin" : ""} />
     </Button>

@@ -1,6 +1,7 @@
 import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -38,6 +39,7 @@ const DialogContent = React.forwardRef<
   DialogContentProps
 >(({ className, children, layout = "default", hideCloseButton = false, ...props }, ref) => {
   const isMobile = useIsMobile();
+  const { t } = useTranslation();
   // على الجوال: نعرض كصفحة كاملة من الأسفل بأقصى قدر من المساحة (UX أسرع للإدخال)
   const mobileClasses =
     "fixed inset-x-0 bottom-0 top-2 z-50 flex flex-col gap-3 border-t-2 bg-background p-4 pb-24 shadow-2xl rounded-t-2xl overflow-y-auto duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom max-w-full";
@@ -60,7 +62,7 @@ const DialogContent = React.forwardRef<
         {children}
         {!hideCloseButton && <DialogPrimitive.Close className={cn(layout === "default" ? "right-4" : "end-4", "absolute top-4 rounded-full bg-muted/60 p-1 opacity-90 ring-offset-background transition-opacity data-[state=open]:bg-accent data-[state=open]:text-muted-foreground hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none")}>
           <X className="h-4 w-4" />
-          <span className="sr-only">{layout !== "default" && props.dir === "rtl" ? "إغلاق" : "Close"}</span>
+          <span className="sr-only">{t("common.close")}</span>
         </DialogPrimitive.Close>}
       </DialogPrimitive.Content>
     </DialogPortal>

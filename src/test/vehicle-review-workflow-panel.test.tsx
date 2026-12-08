@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 const mocks = vi.hoisted(() => ({ context: vi.fn(), signature: vi.fn(), advance: vi.fn(), deliver: vi.fn(), detail: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff" }, hasRole: () => true }) }));
-vi.mock("react-i18next", async original => ({...await original<object>(), useTranslation: () => ({ i18n: { language: "en", dir: () => "ltr" } }) }));
+vi.mock("react-i18next", async original => ({...await original<object>(), useTranslation: () => ({ t: (key: string) => key === "common.close" ? "Close" : key, i18n: { language: "en", dir: () => "ltr" } }) }));
 vi.mock("sonner", () => ({ toast: { success: mocks.success, error: mocks.error } }));
 vi.mock("@/lib/vehicleReviewVisit", () => ({ getReviewVisitContext: mocks.context, getReviewVisitIntakeSignatureState: mocks.signature, deliverReviewVisit: mocks.deliver }));
 vi.mock("@/lib/vehicleVisitLifecycle", () => ({ advanceVehicleVisit: mocks.advance, getVehicleVisitDetail: mocks.detail }));
