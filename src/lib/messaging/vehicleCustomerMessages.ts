@@ -15,13 +15,14 @@ import { sendUnifiedMessage, type SendUnifiedMessageResult } from "./messagingSe
 
 export const CUSTOMER_MESSAGE_KINDS = ["portal", "intake_signature", "intake_documents", "review_signature", "review_documents", "approval", "order_signature", "repair_update", "ready_for_pickup", "temporary_release_signature", "temporary_release_documents", "delivery_documents", "follow_up", "custom"] as const;
 export type VehicleCustomerMessageKind = typeof CUSTOMER_MESSAGE_KINDS[number];
-export type VehicleCustomerMessageBlocker = "FORBIDDEN" | "IDENTITY" | "CONFLICT" | "CUSTOMER_UNAVAILABLE" | "PHONE" | "ENTRY_REQUIRED" | "ALREADY_SIGNED" | "DOCUMENT_REQUIRED" | "REVIEW_REQUIRED" | "INITIAL_VISIT_REQUIRED" | "APPROVAL_REQUIRED" | "LEGACY_APPROVAL" | "ORDER_REQUIRED" | "ORDER_ALREADY_SIGNED" | "IN_PROGRESS_REQUIRED" | "READY_REQUIRED" | "RELEASE_REQUIRED" | "RELEASE_SIGNATURE_REQUIRED" | "DELIVERY_REQUIRED" | "MANAGER_APPROVAL_REQUIRED" | "PORTAL_PAUSED" | "PORTAL_EXPIRED" | "PORTAL_REQUIRED" | "STALE" | "BODY" | "CANCELLED" | "DRAFT";
+export type VehicleCustomerMessageBlocker = "FORBIDDEN" | "IDENTITY" | "CONFLICT" | "CUSTOMER_UNAVAILABLE" | "PHONE" | "ENTRY_REQUIRED" | "ALREADY_SIGNED" | "DOCUMENT_REQUIRED" | "REVIEW_REQUIRED" | "INITIAL_VISIT_REQUIRED" | "APPROVAL_REQUIRED" | "LEGACY_APPROVAL" | "ORDER_REQUIRED" | "ORDER_ALREADY_SIGNED" | "IN_PROGRESS_REQUIRED" | "READY_REQUIRED" | "RELEASE_REQUIRED" | "RELEASE_SIGNATURE_REQUIRED" | "DELIVERY_REQUIRED" | "MANAGER_APPROVAL_REQUIRED" | "PORTAL_PAUSED" | "PORTAL_EXPIRED" | "PORTAL_REQUIRED" | "STALE" | "BODY" | "CANCELLED" | "DRAFT" | "RECIPIENT_SCOPE";
 export interface VehicleCustomerMessageContext {
   tenantId: string; actorId: string; entryId: string; entryNumber: string; customerId: string; customerName: string; phone: string;
   vehicleId: string; vehicleMake?: string; vehicleModel?: string; vehicleYear?: string | number;
   stage: VisitStage; presence: "in_workshop" | "with_customer"; isReview: boolean; intakeSigned: boolean; intakeRevision: number;
   intakeDocumentAvailable: boolean; signatureId: string | null; receiptId: string | null; issued: boolean; draft: boolean; cancelled: boolean;
   claimId: string | null; workOrderId: string | null; approved: boolean; approvalEvent: string; workOrderSigned: boolean;
+  separateFinancialCustomer?: boolean;
   legacyApprovalState: "none" | "queued" | "draft_opened" | "sent_unconfirmed";
   orderAvailable: boolean; workOrderStatus: string; workOrderUpdatedAt: string; readyEvent: string; repairEvent: string;
   handoverId: string | null; finalDeliveryApproved: boolean;
@@ -94,13 +95,18 @@ export async function loadVehicleCustomerMessageContext(entryId: string, expecte
   const [customer, prefs, claim, order] = await Promise.all([
     readOne("customers", "id,name,phone", actor.tenantId, entry.customer_id),
     readSystemPreferences(),
-    claimId ? readOne("insurance_claims", "id,tenant_id,customer_id,vehicle_id,status,approved_at,insurance_approved_at,updated_at,repair_stage,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at", actor.tenantId, claimId) : Promise.resolve(null),
+    claimId ? readOne("insurance_claims", "id,tenant_id,customer_id,vehicle_id,vehicle_entry_id,status,approved_at,insurance_approved_at,updated_at,repair_stage,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at", actor.tenantId, claimId) : Promise.resolve(null),
     workOrderId ? readOne("job_orders", "id,tenant_id,customer_id,vehicle_id,vehicle_entry_id,claim_id,work_order_type,status,updated_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at", actor.tenantId, workOrderId) : Promise.resolve(null),
   ]);
   if (!customer) fail("CUSTOMER_UNAVAILABLE");
-  if (claimId && (!claim || claim.vehicle_id !== entry.vehicle_id || claim.customer_id !== entry.customer_id)) fail("CONFLICT");
+  const claimEntryId = reviewContext?.source_entry_id || entryId;
+  if (claimId && (!claim || claim.vehicle_id !== entry.vehicle_id
+    || (claim.vehicle_entry_id && claim.vehicle_entry_id !== claimEntryId)
+    || (claim.customer_id !== entry.customer_id && (!isUuid(claim.customer_id)
+      || claim.vehicle_entry_id !== claimEntryId)))) fail("CONFLICT");
+  const separateFinancialCustomer = Boolean(claim && claim.customer_id !== entry.customer_id);
   if (workOrderId && !hasConfirmedVehicleEntryWorkOrderLink(entry, order as Parameters<typeof hasConfirmedVehicleEntryWorkOrderLink>[1])) {
-    if (!isReview || !order || order.tenant_id !== actor.tenantId || order.vehicle_id !== entry.vehicle_id || order.customer_id !== entry.customer_id || order.claim_id !== claimId
+    if (!isReview || !order || order.tenant_id !== actor.tenantId || order.vehicle_id !== entry.vehicle_id || order.claim_id !== claimId
       || (claimId ? order.work_order_type !== "insurance" : order.work_order_type === "insurance")) fail("CONFLICT");
     const source = reviewContext;
     const review = entry.vehicle_condition.review_return;
@@ -108,7 +114,8 @@ export async function loadVehicleCustomerMessageContext(entryId: string, expecte
       || source.source_work_order_id !== workOrderId || source.source_claim_id !== claimId
       || order.vehicle_entry_id && order.vehicle_entry_id !== source.source_entry_id) fail("CONFLICT");
   }
-  if (order && order.customer_id !== entry.customer_id) fail("CONFLICT");
+  if (order && order.customer_id !== entry.customer_id
+    && (!separateFinancialCustomer || order.customer_id !== claim?.customer_id)) fail("CONFLICT");
   const presence = getVehicleEntryPresence(entry);
   if (presence !== "in_workshop" && presence !== "with_customer") fail("CONFLICT");
   const revision = entry.intake_revision;
@@ -174,7 +181,7 @@ export async function loadVehicleCustomerMessageContext(entryId: string, expecte
     signatureId: signature?.id || null, receiptId: receipt?.id || null,
     issued: !!entry.issued_at && ["Issued", "Converted to Claim", "Converted to Work Order"].includes(entry.status),
     draft: entry.status === "Draft", cancelled: entry.status === "Cancelled" || ["cancelled", "rejected"].includes(claim?.status) || visit.stage === "cancelled",
-    claimId, workOrderId, approved, approvalEvent: claim ? String(claim.approved_at || claim.insurance_approved_at || "approved") : "", legacyApprovalState,
+    claimId, workOrderId, approved, separateFinancialCustomer, approvalEvent: claim ? String(claim.approved_at || claim.insurance_approved_at || "approved") : "", legacyApprovalState,
     workOrderSigned: !!(orderToken.data as Row | null)?.signed_at, orderAvailable: orderAvailable && !(orderToken.data as Row | null)?.revoked_at,
     workOrderStatus: order?.status || "", workOrderUpdatedAt: order?.updated_at || "",
     readyEvent: String(order?.work_completed_at || claim?.work_completed_at || visit.workflow?.changed_at || entry.updated_at || ""),
@@ -190,6 +197,8 @@ export async function loadVehicleCustomerMessageContext(entryId: string, expecte
 
 export function vehicleCustomerMessageAvailability(context: VehicleCustomerMessageContext, kind: VehicleCustomerMessageKind): { available: boolean; reason: VehicleCustomerMessageBlocker | null } {
   let reason: VehicleCustomerMessageBlocker | null = context.draft ? "DRAFT" : context.cancelled ? "CANCELLED" : portalBlocker(context.portal);
+  if (!reason && context.separateFinancialCustomer && ["approval", "order_signature", "repair_update", "ready_for_pickup", "delivery_documents", "follow_up"].includes(kind))
+    reason = "RECIPIENT_SCOPE";
   const recipient = kind === "temporary_release_signature" ? context.signatureRelease?.recipientPhone || "" : context.phone;
   reason ||= !validPhone(recipient) ? "PHONE" : null;
   if (!reason) {
@@ -317,7 +326,8 @@ export async function sendVehicleCustomerMessage(draft: VehicleCustomerMessageDr
   // Preserve the prepared logical event across retries, edited text and language.
   return sendUnifiedMessage({ channel: "whatsapp", recipientPhone: draft.recipientPhone, body: reviewedBody.trim(),
     templateType: `vehicle_customer_${draft.kind}`, idempotencyKey: draft.idempotencyKey, customerId: current.customerId,
-    vehicleId: current.vehicleId, workOrderId: current.workOrderId, claimId: current.claimId, shortLink: draft.url });
+    vehicleId: current.vehicleId, workOrderId: current.separateFinancialCustomer ? null : current.workOrderId,
+    claimId: current.separateFinancialCustomer ? null : current.claimId, shortLink: draft.url });
 }
 
 export async function listVehicleCustomerMessageLogs(context: VehicleCustomerMessageContext): Promise<VehicleCustomerMessageLog[]> {

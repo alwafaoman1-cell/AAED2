@@ -1,14 +1,15 @@
 import { getVehicleEntryPresence } from "@/lib/vehicleEntryService";
 import { hasConfirmedVehicleEntryWorkOrderLink } from "@/lib/vehicleEntryWorkOrderLink";
-import { getLinkedVehicleVisit, getVehicleVisitBillingKind, listVehicleVisitCenterPage, type VehicleCenterFilters, type VehicleCenterTab, type VehicleVisitItem, type VisitStage } from "@/lib/vehicleVisitLifecycle";
+import { getLinkedVehicleVisit, getVehicleVisitBillingKind, listVehicleVisitCenterPage, VEHICLE_CENTER_RECENT_PAGE_SIZE, type VehicleCenterFilters, type VehicleCenterReadScope, type VehicleVisitItem, type VisitStage } from "@/lib/vehicleVisitLifecycle";
 import { fetchWorkOrderFromCloudByIdentifier, fetchWorkOrderListPage, type WorkOrder } from "@/lib/workOrdersStore";
 import { isInsuranceWorkOrder } from "@/lib/workOrderType";
+import { parseFullPlate } from "@/lib/plateUtils";
 import { supabase } from "@/integrations/supabase/client";
 import type { SupervisorMilestone } from "@/lib/supervisorVisitTiming";
 
 export type SupervisorChannel = "all" | "cash" | "insurance";
-export type SupervisorTab = VehicleCenterTab | "legacy";
-export type SupervisorAction = "expense" | "stages" | "location" | "photos" | "parts" | "qr" | "messages";
+export type SupervisorTab = VehicleCenterReadScope | "legacy";
+export type SupervisorAction = "expense" | "stages" | "location" | "parts" | "qr" | "messages";
 export const SUPERVISOR_PAGE_SIZE = 20;
 // Parent-approved additive center contract; dataset parity is a release gate.
 export const SUPERVISOR_CENTER_CHANNEL_SUPPORTED = true;
@@ -40,6 +41,8 @@ export function supervisorVehicleFromVisit(visit: VehicleVisitItem): SupervisorV
   const entry = visit.entry;
   const vehicle = { ...(entry.vehicle || {}), ...(entry.vehicle_snapshot || {}) };
   const customer = { ...(entry.customer || {}), ...(entry.customer_snapshot || {}) };
+  const plateNumber = text(entry.vehicle_snapshot?.plate_number, entry.vehicle_snapshot?.plateNumber, vehicle.plate_number, vehicle.plateNumber);
+  const { digits, letters } = parseFullPlate(plateNumber);
   const order = entry.work_order || entry.converted_work_order;
   const confirmedOrder = !entry._claimOnly && !entry.__inferredOrderLink && hasConfirmedVehicleEntryWorkOrderLink(entry, order);
   return {
@@ -51,7 +54,8 @@ export function supervisorVehicleFromVisit(visit: VehicleVisitItem): SupervisorV
     number: text(entry.entry_number, entry.claim?.claim_number) || "",
     customer: text(customer.name) || "",
     vehicle: [text(vehicle.make, vehicle.brand), text(vehicle.model), vehicle.year].filter(Boolean).join(" "),
-    plate: [text(vehicle.plate_letters, vehicle.plateLetters), text(vehicle.plate_number, vehicle.plateNumber)].filter(Boolean).join(" "),
+    plate: [letters || text(entry.vehicle_snapshot?.plate_letters, entry.vehicle_snapshot?.plateLetters, vehicle.plate_letters, vehicle.plateLetters),
+      digits || (!letters ? plateNumber : "")].filter(Boolean).join(" "),
     country: text(vehicle.plate_country, vehicle.plateCountry) || "",
     arrivalDate: text(entry.arrival_date) || "",
     channel: getVehicleVisitBillingKind(entry),
@@ -116,11 +120,11 @@ export async function listSupervisorMilestones(tenantId: string, entryIds: strin
   return data as SupervisorMilestone[];
 }
 
-export async function listSupervisorVisits(input: { tab: VehicleCenterTab; page: number; filters: VehicleCenterFilters & { channel?: SupervisorChannel } }) {
+export async function listSupervisorVisits(input: { tab: VehicleCenterReadScope; page: number; filters: VehicleCenterFilters & { channel?: SupervisorChannel } }) {
   if (input.filters.channel && input.filters.channel !== "all" && !SUPERVISOR_CENTER_CHANNEL_SUPPORTED) {
     throw new Error("SUPERVISOR_CHANNEL_NOT_SUPPORTED");
   }
-  return listVehicleVisitCenterPage({ ...input, pageSize: SUPERVISOR_PAGE_SIZE });
+  return listVehicleVisitCenterPage({ ...input, pageSize: input.tab === "active" ? VEHICLE_CENTER_RECENT_PAGE_SIZE : SUPERVISOR_PAGE_SIZE });
 }
 
 /** Compatibility fallback: page the server's candidates, then resolve exact

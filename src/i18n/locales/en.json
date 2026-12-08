@@ -618,7 +618,7 @@
     "cashFlow": "Cash flow: approval records consent to repair, not payment or invoicing.",
     "insuranceFlow": "Insurance flow: approval comes from the insurance claim; cash consent is not used.",
     "openPrerequisite": "Open the required record",
-    "approvalPermissionRequired": "Only an authorized manager or insurance officer may approve this stage.",
+    "approvalPermissionRequired": "You do not have permission to approve this stage in this workflow.",
     "workPermissionRequired": "Only an authorized manager, supervisor, or technician may start work.",
     "completionPermissionRequired": "Only an authorized manager or supervisor may confirm readiness or delivery.",
     "claimApprovalRequired": "Approve the insurance claim first; the vehicle stage updates automatically after the approval is saved.",
@@ -690,6 +690,17 @@
     "work_order_link_conflict": "Work order link is missing or mismatched",
     "missing_vehicle": "Vehicle link is missing",
     "source_regressed": "Linked source moved backward; manager review required",
+    "reopenedClaimReview": "The claim was reopened and the previous visit remains cancelled. Review the cancellation history and verify the vehicle’s physical location before continuing.",
+    "reopenedClaimSignedExit": "The claim was reopened and has a signed handover from its cancellation. If the vehicle has physically returned, register the new arrival against the same claim.",
+    "reopenedClaimReviewManager": "Ask a manager to review the vehicle history and document its return.",
+    "openCancelledClaimReturn": "Open the return visit after cancellation",
+    "openCancelledClaimPreviousVisit": "Open the previous visit",
+    "audit": {
+      "vehicle_entry": {
+        "cancelled_claim_return_closed": "Previous visit closed and the vehicle return recorded on a new visit",
+        "cancelled_claim_return_created": "Vehicle return after cancellation registered against the same claim"
+      }
+    },
     "delivered_then_cancelled": "A delivered vehicle has a cancelled claim; manager review required"
   },
   "pdf": {

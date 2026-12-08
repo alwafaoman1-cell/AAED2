@@ -68,6 +68,20 @@ export function readClaimEstimateLifecycle(claim: any): ClaimEstimateLifecycle {
   };
 }
 
+export interface ClaimEstimateNumberState {
+  number: string | null;
+  historical_conflict: boolean;
+}
+
+export async function getClaimEstimateNumberState(claimId: string, reserve = false): Promise<ClaimEstimateNumberState> {
+  const { data, error } = await supabase.rpc(
+    (reserve ? "reserve_claim_estimate_number" : "get_claim_estimate_number_state") as never,
+    { p_claim_id: claimId } as never,
+  );
+  if (error) throw error;
+  return data as unknown as ClaimEstimateNumberState;
+}
+
 export async function hashClaimEstimateContent(content: string): Promise<string> {
   if (globalThis.crypto?.subtle) {
     const bytes = new TextEncoder().encode(content);

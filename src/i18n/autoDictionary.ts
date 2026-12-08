@@ -43,6 +43,9 @@ const LOCALE_VALUE_TRANSLATIONS = buildLocaleValueTranslations(
 );
 
 const CURATED_AR_TO_EN: Record<string, string> = {
+  "· زيارة مراجعة": "· Review visit",
+  "طباعة الكل": "Print all",
+  "إزالة من المسودة": "Remove from draft",
   "نماذج إرسال المهندس": "Engineer email templates",
   "إغلاق المعاينة": "Close preview",
   "تنزيل نسخة المعاينة": "Download preview copy",

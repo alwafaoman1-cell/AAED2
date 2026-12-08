@@ -27,17 +27,21 @@ function variable(name: string): ts.Expression {
 
 // Execute the actual controller expressions with isolated dependencies, without
 // mounting the page or permitting a database, file upload or status mutation.
-function compile<T>(expression: ts.Expression, environment: Record<string, unknown>): T {
+function compile<T>(expression: ts.Node, environment: Record<string, unknown>): T {
   const compiled = ts.transpileModule(`const extracted = ${expression.getText(source)};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
   return new Function(...Object.keys(environment), `${compiled}\nreturn extracted;`)(...Object.values(environment)) as T;
 }
 
-const invoiceClick = findNode((node): node is ts.ArrowFunction => ts.isArrowFunction(node)
-  && ts.isJsxExpression(node.parent)
-  && node.body.getText(source).includes("handleSave()")
-  && node.body.getText(source).includes("generateTaxInvoice()"));
+const invoiceClick = findNode((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node)
+  && node.name?.text === "saveAndIssueTaxInvoice");
+
+function issueFixture(handleSave: () => Promise<boolean | undefined>, generateTaxInvoice: ReturnType<typeof vi.fn>) {
+  return compile<() => Promise<void>>(invoiceClick, {
+    handleSave, generateTaxInvoice, invoiceSubmission: { current: false }, setIssuingInvoice: vi.fn(),
+  });
+}
 
 function saveFixture() {
   const verified = { id: "claim-1", notes: "", tenant_id: "tenant-1", job_order_id: null };
@@ -78,17 +82,18 @@ describe("claim workspace controller preservation", () => {
     }
     const handleSave = compile<() => Promise<boolean | undefined>>(variable("handleSave"), environment);
     const generateTaxInvoice = vi.fn();
-    const click = compile<() => Promise<void>>(invoiceClick, { handleSave, generateTaxInvoice });
+    const click = issueFixture(handleSave, generateTaxInvoice);
     await click();
     expect(generateTaxInvoice).not.toHaveBeenCalled();
     expect((environment.toast as { error: ReturnType<typeof vi.fn> }).error).toHaveBeenCalled();
   });
 
   it("issues an invoice only after verified save and audit, excluding physical custody dates", async () => {
+    expect(sourceText).toContain("onClick={saveAndIssueTaxInvoice}");
     const { environment, update, audit } = saveFixture();
     const handleSave = compile<() => Promise<boolean | undefined>>(variable("handleSave"), environment);
     const generateTaxInvoice = vi.fn();
-    const click = compile<() => Promise<void>>(invoiceClick, { handleSave, generateTaxInvoice });
+    const click = issueFixture(handleSave, generateTaxInvoice);
     await click();
     expect(generateTaxInvoice).toHaveBeenCalledOnce();
     expect(audit.mock.invocationCallOrder[0]).toBeLessThan(generateTaxInvoice.mock.invocationCallOrder[0]);

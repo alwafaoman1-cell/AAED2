@@ -415,9 +415,10 @@ function scheduleSalesRefresh(delay = 250) {
   }, delay);
 }
 
-async function upsertSalesCloud(doc: SalesDoc) {
+async function upsertSalesCloud(doc: SalesDoc, expectedTenantId?: string) {
   const tenantId = await getCurrentTenantId();
   if (!tenantId) throw new Error("تعذّر تحديد المؤسسة؛ لم تُحفظ الفاتورة في السحابة");
+  if (expectedTenantId && tenantId !== expectedTenantId) throw new Error("SALES_DOCUMENT_TENANT_CHANGED");
   const fromDocId = doc.fromDocId || "";
   const workOrderCandidate = fromDocId.startsWith("WO-") ? fromDocId.slice(3) : "";
   const linkedWorkOrderId = isUuid(workOrderCandidate) ? workOrderCandidate : null;
@@ -694,7 +695,17 @@ export const salesStore = {
     if (!doc) throw new Error("الفاتورة غير موجودة");
     return updateSalesDocumentReferenceCloud(doc, reference);
   },
-  async saveDraft(doc: SalesDoc): Promise<SalesDoc> {
+  async saveDraft(doc: SalesDoc, options?: { allocateQuoteNumber?: boolean }): Promise<SalesDoc> {
+    const allocateQuoteNumber = doc.type === "quote" && options?.allocateQuoteNumber;
+    const quoteTenantId = allocateQuoteNumber ? await getCurrentTenantId() : undefined;
+    if (allocateQuoteNumber) {
+      if (!quoteTenantId) throw new Error("SALES_QUOTE_TENANT_REQUIRED");
+      // The blank number is the allocator's input. Verify that it is available
+      // before writing, including when a frontend and database are out of sync.
+      const { data, error } = await supabase.rpc("peek_next_sales_quote_number" as any);
+      if (error) throw error;
+      if (typeof data !== "string" || !data.trim()) throw new Error("QUOTE_NUMBER_NOT_CONFIRMED");
+    }
     if (doc.type === "invoice" && isUuid(doc.id)) {
       const tenantId = await getCurrentTenantId();
       if (!tenantId) throw new Error("تعذّر تحديد المؤسسة");
@@ -709,10 +720,12 @@ export const salesStore = {
         throw new Error("الفاتورة الصادرة لا يمكن تعديلها كمسودة؛ استخدم مسار التصحيح الرسمي");
       }
     }
-    const draft: SalesDoc = doc.type === "invoice" && doc.invoiceStatus !== "issued"
+    const invoiceDraft: SalesDoc = doc.type === "invoice" && doc.invoiceStatus !== "issued"
       ? { ...doc, number: "", status: "draft", invoiceStatus: "draft", issuedAt: undefined }
       : doc;
-    const saved = await upsertSalesCloud(draft);
+    const draft = allocateQuoteNumber ? { ...doc, number: "" } : invoiceDraft;
+    const saved = await upsertSalesCloud(draft, quoteTenantId || undefined);
+    if (doc.type === "quote" && !saved.number?.trim()) throw new Error("QUOTE_NUMBER_NOT_CONFIRMED");
     write([saved, ...read().filter((item) => item.id !== saved.id && item.id !== draft.id)]);
     return saved;
   },
@@ -891,7 +904,7 @@ export const salesStore = {
   nextNumber(type: SalesDocType): string {
     // Official invoice numbers are allocated atomically by PostgreSQL only
     // when a draft is issued. Other document types keep their own numbering.
-    if (type === "invoice") return "";
+    if (type === "invoice" || type === "quote") return "";
     const prefix = numberPrefix(type);
     const year = new Date().getFullYear();
     const yearStr = String(year);
@@ -995,12 +1008,12 @@ export const salesStore = {
     const restored = next.find((d) => d.id === id);
     if (restored) void upsertSalesCloud(restored);
   },
-  duplicate(id: string): SalesDoc | null {
+  async duplicate(id: string, copyId = cryptoRandom()): Promise<SalesDoc | null> {
     const src = salesStore.get(id);
     if (!src) return null;
     const copy: SalesDoc = {
       ...src,
-      id: cryptoRandom(),
+      id: copyId,
       number: src.type === "invoice" ? "" : salesStore.nextNumber(src.type),
       requestedInvoiceNumber: undefined,
       status: "draft",
@@ -1016,6 +1029,7 @@ export const salesStore = {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    if (copy.type === "quote") return salesStore.saveDraft(copy, { allocateQuoteNumber: true });
     return salesStore.upsert(copy);
   },
   async addPayment(id: string, payment: Omit<SalesPayment, "id">) {

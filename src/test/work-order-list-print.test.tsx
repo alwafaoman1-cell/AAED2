@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(), all: vi.fn(), selected: vi.fn(), one: vi.fn(),
-  ensure: vi.fn(), qr: vi.fn(), error: vi.fn(),
+  ensure: vi.fn(), qr: vi.fn(), error: vi.fn(), language: "ar",
 }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ profile: { tenant_id: "tenant-a" } }) }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ar" } }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: api.language, dir: () => api.language === "ar" ? "rtl" : "ltr" } }) }));
 vi.mock("sonner", () => ({ toast: { error: api.error, success: vi.fn(), info: vi.fn() } }));
 vi.mock("@/lib/workOrdersStore", () => ({
   getWorkOrders: () => [], fetchWorkOrderListPage: api.list, fetchAllWorkOrderListRows: api.all,
@@ -48,7 +48,7 @@ vi.mock("@/components/ConfirmDeleteDialog", () => ({ default: () => null }));
 vi.mock("@/components/workorders/WorkOrderForm", () => ({ default: () => null }));
 vi.mock("@/components/PdfPreviewDialog", () => ({
   default: ({ htmlContent, title }: { htmlContent: string; title: string }) => (
-    <section role="dialog" aria-label={title}><div data-testid="printed-orders" dangerouslySetInnerHTML={{ __html: htmlContent }} /></section>
+    <section role="dialog" aria-label={title}><div data-testid="printed-orders" data-html={htmlContent} dangerouslySetInnerHTML={{ __html: htmlContent }} /></section>
   ),
 }));
 
@@ -76,6 +76,7 @@ let client: QueryClient;
 
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear();
+  api.language = "ar";
   vi.stubGlobal("PointerEvent", MouseEvent);
   api.ensure.mockRejectedValue(new Error("PORTAL_VEHICLE_REQUIRED"));
   api.list.mockResolvedValue({
@@ -112,6 +113,20 @@ function expectCompleteBatch() {
 }
 
 describe("work-order printing does not require creating a customer portal", () => {
+  it("keeps the bulk wrapper and both work order documents in English", async () => {
+    api.language = "en";
+    const table = await openList();
+    const rows = table.getAllByRole("row").slice(1);
+    fireEvent.click(within(rows[0]).getByRole("checkbox"));
+    fireEvent.click(within(rows[1]).getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /^Print$/ }));
+    await screen.findByRole("dialog", { name: "Print work orders (2)" }, { timeout: 5000 });
+    const output = screen.getByTestId("printed-orders");
+    expect(output.getAttribute("data-html")).toContain('<html lang="en" dir="ltr">');
+    expect(output.querySelectorAll(".wo-document")).toHaveLength(2);
+    expect(output.textContent).not.toMatch(/[\u0600-\u06ff]/);
+    expect(api.ensure).not.toHaveBeenCalled();
+  });
   it("prints multiple selected full orders even when one cannot have a portal", async () => {
     const table = await openList();
     const rows = table.getAllByRole("row").slice(1);

@@ -1,8 +1,9 @@
 ﻿import { classifyWorkOrderCosts, type ClaimApprovalMode, type ClaimApprovalInfo } from "@/lib/workOrderCosting";
-import { addUnifiedVehicleMedia, fetchUnifiedOperationalState, upsertUnifiedOperationalState } from "@/lib/claimWorkOrderUnified";
+import { addUnifiedVehicleMedia, fetchUnifiedOperationalState, upsertUnifiedOperationalState, type UnifiedOperationalPatch } from "@/lib/claimWorkOrderUnified";
 import { ClaimWorkOrderAlreadyExistsError, findPrimaryClaimWorkOrder } from "@/lib/claimWorkOrderGuard";
 import { extractWorkOrderNumber, isSupportedWorkOrderNumber, normalizeWorkOrderNumber } from "@/lib/workOrderNumber";
 import { buildWorkOrderActualCostMap, type WorkOrderExpenseCostRow } from "@/lib/workOrderActualCosts";
+import type { Database, Json } from "@/integrations/supabase/types";
 
 export const WORK_ORDER_DETAIL_SELECT = "*,detail_customer:customers!job_orders_customer_id_fkey(id,name,phone),detail_vehicle:vehicles!job_orders_vehicle_id_fkey(id,plate_number,plate_letters,brand,model,year,vin,vin_number,color,vehicle_cover_image_url,vehicle_thumbnail_url),detail_claim:insurance_claims!job_orders_claim_id_fkey(id,claim_number,approved_amount,estimated_amount,estimation_type)";
 
@@ -66,6 +67,8 @@ export interface WorkOrder {
   summaryOnly?: true;
   /** UUID الداخلي في Supabase. لا يُستخدم في الروابط العامة. */
   cloudId?: string;
+  cloudUpdatedAt?: string;
+  operationalSyncPending?: boolean;
   /** رقم عرض احترافي للأمر (مثل WO-00012). إن لم يُحدّد يُستخدم id كرقم. */
   displayNumber?: string;
   workOrderType?: import("@/lib/workOrderType").WorkOrderType;
@@ -720,6 +723,7 @@ function mapCloudRow(
   return {
     id: r.order_number || r.id,
     cloudId: r.id,
+    cloudUpdatedAt: r.updated_at || undefined,
     displayNumber: r.order_number || undefined,
     workOrderType: r.work_order_type || (r.claim_id ? "insurance" : "general_customer"),
     claimId: r.claim_id || undefined,
@@ -1700,18 +1704,22 @@ export async function saveWorkOrderToCloud(order: WorkOrder): Promise<WorkOrder>
   if (!verified?.id) throw new Error("تم الحفظ لكن تعذر قراءة أمر العمل للتأكيد");
 
   const saved = await mapSavedJobOrder(verified);
-  if (saved.claimId) {
+  return finishConfirmedWorkOrderSave(ctx.tenantId, saved, previousPhotos, previousOrderNumber);
+}
+
+async function finishConfirmedWorkOrderSave(tenantId: string, saved: WorkOrder, previousPhotos: StagePhoto[], previousOrderNumber?: string | null, scopedOperationsPatch?: UnifiedOperationalPatch | false) {
+  if (saved.claimId && scopedOperationsPatch !== false) {
     try {
       const { data: auth } = await supabase.auth.getUser();
-      await upsertUnifiedOperationalState({
-        tenantId: ctx.tenantId,
+      const synchronized = await upsertUnifiedOperationalState({
+        tenantId,
         claimId: saved.claimId,
-        workOrderId: saved.cloudId || data.id,
-        vehicleId: saved.vehicleId || vehicleId,
-        customerId,
+        workOrderId: saved.cloudId || null,
+        vehicleId: saved.vehicleId || null,
+        customerId: saved.customerId || null,
         changedFrom: "work_order",
         changedBy: auth.user?.id || null,
-        patch: {
+        patch: scopedOperationsPatch ?? {
           operational_status: localStatusToCloud(saved.status),
           repair_stage: saved.status,
           operational_notes: saved.description || saved.diagnosis || null,
@@ -1719,8 +1727,10 @@ export async function saveWorkOrderToCloud(order: WorkOrder): Promise<WorkOrder>
           vehicle_received_at: saved.receivedAt || undefined,
         },
       });
+      if (!synchronized) saved.operationalSyncPending = true;
     } catch (syncError) {
       console.warn("[unified claim/work-order sync] skipped", syncError);
+      saved.operationalSyncPending = true;
     }
   }
   // One Storage object and one canonical vehicle_media identity for each new
@@ -1734,11 +1744,11 @@ export async function saveWorkOrderToCloud(order: WorkOrder): Promise<WorkOrder>
       const activePaths = new Set((saved.photos || []).map((p) => p.storagePath).filter((p): p is string => !!p));
       for (const photo of saved.photos || []) {
         if (!photo.storagePath) continue; // Legacy inline photos stay in their original read path.
-        await addUnifiedVehicleMedia({
-          tenantId: ctx.tenantId,
+        const indexed = await addUnifiedVehicleMedia({
+          tenantId,
           claimId: saved.claimId || null,
-          workOrderId: saved.cloudId || data.id,
-          vehicleId: saved.vehicleId || vehicleId,
+          workOrderId: saved.cloudId || null,
+          vehicleId: saved.vehicleId || null,
           bucket: "work-order-photos",
           path: photo.storagePath,
           publicUrl: null,
@@ -1748,13 +1758,14 @@ export async function saveWorkOrderToCloud(order: WorkOrder): Promise<WorkOrder>
           uploadedBy: auth.user?.id || null,
           source: "work_order",
         });
+        if (!indexed) saved.operationalSyncPending = true;
       }
       const removedPaths = previousPhotos.map((p) => p.storagePath).filter((p): p is string => !!p && !activePaths.has(p));
       if (removedPaths.length) {
         const { error: mediaError } = await supabase.from("vehicle_media" as any)
           .update({ deleted_at: new Date().toISOString() } as any)
-          .eq("tenant_id", ctx.tenantId)
-          .eq("work_order_id", saved.cloudId || data.id)
+          .eq("tenant_id", tenantId)
+          .eq("work_order_id", saved.cloudId)
           .eq("source", "work_order")
           .eq("storage_bucket", "work-order-photos")
           .in("storage_path", removedPaths);
@@ -1762,6 +1773,7 @@ export async function saveWorkOrderToCloud(order: WorkOrder): Promise<WorkOrder>
       }
     } catch (syncError) {
       console.warn("[work order media index] references retained in job_orders.photos", syncError);
+      saved.operationalSyncPending = true;
     }
   }
   KNOWN_CLOUD_NUMBERS.add(saved.id);
@@ -1772,10 +1784,47 @@ export async function saveWorkOrderToCloud(order: WorkOrder): Promise<WorkOrder>
   return saved;
 }
 
-export async function updateWorkOrderInCloud(id: string, patch: Partial<WorkOrder>): Promise<WorkOrder> {
-  const current = getWorkOrderById(id);
-  if (!current) throw new Error("أمر العمل غير موجود في القائمة الحالية");
-  return saveWorkOrderToCloud({ ...current, ...patch });
+export async function updateWorkOrderInCloud(
+  id: string,
+  patch: Partial<Pick<WorkOrder, "status" | "photos" | "technician" | "closingReview">>,
+  expectedUpdatedAt?: string,
+): Promise<WorkOrder> {
+  const ctx = await tenantContext();
+  if (!ctx) throw new Error("TENANT_NOT_FOUND");
+  const cloudId = isUuid(id) ? id : getWorkOrderById(id)?.cloudId;
+  const query = supabase.from("job_orders").select("*").eq("tenant_id", ctx.tenantId).is("deleted_at", null);
+  const { data: current, error: readError } = await (cloudId && isUuid(cloudId)
+    ? query.eq("id", cloudId) : query.eq("order_number", id)).maybeSingle();
+  if (readError) throw readError;
+  if (!current?.id) throw new Error("WORK_ORDER_UNAVAILABLE");
+  if (expectedUpdatedAt && current.updated_at !== expectedUpdatedAt) throw new Error("WORK_ORDER_STATUS_STALE");
+  const changes: Database["public"]["Tables"]["job_orders"]["Update"] = {};
+  if (patch.status !== undefined) {
+    changes.status = localStatusToCloud(patch.status) as typeof changes.status;
+    changes.archived_at = isClosedWorkOrderStatus(patch.status) ? current.archived_at || new Date().toISOString() : null;
+  }
+  if (patch.photos !== undefined) changes.photos = patch.photos as unknown as Json;
+  if (patch.technician !== undefined) changes.technician_name = patch.technician;
+  if (patch.closingReview !== undefined) {
+    const metadata = current.metadata && typeof current.metadata === "object" && !Array.isArray(current.metadata) ? current.metadata : {};
+    changes.metadata = { ...metadata, closingReview: patch.closingReview };
+  }
+  if (!Object.keys(changes).length) return mapSavedJobOrder(current);
+  let write = supabase.from("job_orders").update(changes).eq("tenant_id", ctx.tenantId)
+    .eq("id", current.id).is("deleted_at", null);
+  write = current.updated_at ? write.eq("updated_at", current.updated_at) : write.is("updated_at", null);
+  const { data: savedVersion, error: saveError } = await write.select("id,status").maybeSingle();
+  if (saveError) throw saveError;
+  if (!savedVersion || (changes.status && savedVersion.status !== changes.status)) throw new Error("WORK_ORDER_STATUS_STALE");
+  const { data: verified, error: verifyError } = await supabase.from("job_orders").select("*")
+    .eq("tenant_id", ctx.tenantId).eq("id", current.id).is("deleted_at", null).maybeSingle();
+  if (verifyError) throw verifyError;
+  if (!verified || (changes.status && verified.status !== changes.status)) throw new Error("WORK_ORDER_STATUS_READBACK_FAILED");
+  const saved = await mapSavedJobOrder(verified);
+  const scopedOperationsPatch = patch.status === undefined ? false : {
+    operational_status: localStatusToCloud(saved.status), repair_stage: saved.status,
+  };
+  return finishConfirmedWorkOrderSave(ctx.tenantId, saved, Array.isArray(current.photos) ? current.photos as unknown as StagePhoto[] : [], current.order_number, scopedOperationsPatch);
 }
 
 // Debounce + coalesce patches per order_number. Editing the parts list rapidly

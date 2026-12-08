@@ -58,7 +58,7 @@ export default function BulkClaimsActionsMenu({ selected, onClear, compact }: Pr
   const [vehicleEntryReport, setVehicleEntryReport] = useState<BulkVehicleEntryReport | null>(null);
 
   const count = selected.length;
-  const deliveredCount = selected.filter((c) => !!(c as any).delivered_at).length;
+  const deliveredCount = selected.filter((c) => c.delivered_at || c.vehicle_delivered_at).length;
   const eligibleForInvoice = selected.filter((c) => !validateClaimForInvoicing(c));
 
   async function handleBulkInvoice(mode: "selected" | "delivered_only" | "grouped") {
@@ -67,7 +67,7 @@ export default function BulkClaimsActionsMenu({ selected, onClear, compact }: Pr
       return;
     }
     const targets = mode === "delivered_only"
-      ? selected.filter((c) => !!(c as any).delivered_at)
+      ? selected.filter((c) => c.delivered_at || c.vehicle_delivered_at)
       : selected;
 
     if (!targets.length) {
@@ -83,6 +83,7 @@ export default function BulkClaimsActionsMenu({ selected, onClear, compact }: Pr
       reportInvoicingResult(report);
       qc.invalidateQueries({ queryKey: queryKeys.insuranceInvoices.all });
       qc.invalidateQueries({ queryKey: queryKeys.insuranceClaims.all });
+      qc.invalidateQueries({ queryKey: ["claim_active_invoice"] });
       if (report.created > 0) onClear();
     } finally {
       setBusy(false);

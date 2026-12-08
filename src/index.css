@@ -187,6 +187,23 @@
   .pb-safe {
     padding-bottom: max(env(safe-area-inset-bottom), 0rem);
   }
+  .supervisor-top-bar {
+    --supervisor-header-padding: clamp(0.75rem, 2vw, 1.25rem);
+    padding-left: max(var(--supervisor-header-padding), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--supervisor-header-padding), env(safe-area-inset-right, 0px));
+  }
+  .dialog-safe-viewport {
+    --dialog-top: max(0.5rem, var(--app-safe-area-top));
+    --dialog-bottom: max(0.5rem, var(--app-safe-area-bottom));
+    inset-block: var(--dialog-top) var(--dialog-bottom);
+    left: max(0.5rem, env(safe-area-inset-left, 0px));
+    right: max(0.5rem, env(safe-area-inset-right, 0px));
+  }
+  .dialog-safe-centered {
+    height: fit-content;
+    max-height: calc(100dvh - var(--dialog-top) - var(--dialog-bottom));
+    margin: auto;
+  }
 
   /* إخفاء الأرقام الحسابية: يُفعَّل بإضافة class "hide-amounts" على html */
   html.hide-amounts [data-amount],

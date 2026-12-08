@@ -23,13 +23,16 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { queryKeys } from "@/lib/queryKeys";
+import { isUuid } from "@/lib/uuid";
+import { getArchivedCancelledClaimReturnEntryId, getCancelledClaimVehicleReturn, isReopenedInsuranceVisitPendingReview } from "@/lib/vehicleCancelledClaimReturn";
 import { confirmVehicleEntryWorkOrderLink } from "@/lib/vehicleEntryService";
 import "@/lib/i18n/vehicleEntryLinks";
 import {hasConfirmedVehicleEntryWorkOrderLink} from "@/lib/vehicleEntryWorkOrderLink";
 import { supabase } from "@/integrations/supabase/client";
 import type { VehicleVisitTransition } from "@/lib/vehicleVisitLifecycle";
 import "@/lib/i18n/supervisorWorkspace";
-import { advanceVehicleVisit, canReconcileVehicleVisitCustody, getVehicleVisitBillingKind, getVehicleVisitDetail, getVehicleVisitDocumentUrl, getVehicleVisitNextBlocker, getVehicleVisitReverseBlocker, listVehicleVisitStaff, reconcileVehicleVisitCustody, type PersistedVisitStage, type VisitStage } from "@/lib/vehicleVisitLifecycle";
+import "@/lib/i18n/vehicleVisitMessages";
+import { advanceVehicleVisit, canReconcileVehicleVisitCustody, getVehicleCenterTab, getVehicleVisitBillingKind, getVehicleVisitDetail, getVehicleVisitDocumentUrl, getVehicleVisitNextBlocker, getVehicleVisitReverseBlocker, listVehicleVisitStaff, reconcileVehicleVisitCustody, type PersistedVisitStage, type VisitStage } from "@/lib/vehicleVisitLifecycle";
 
 const ORDER: PersistedVisitStage[] = ["arrived", "approved", "in_progress", "ready", "delivered"];
 function localDateTime() {
@@ -42,7 +45,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
   supervisor?: boolean;
   onRequestWorkOrderStatus?: () => void;
   onRequestHandover?: () => void;
-  onRequestClaimApproval?: () => void;
+  onRequestClaimApproval?: (claimId: string) => void;
   supervisorActions?: ReactNode;
   compact?:boolean;
   initialAction?:VehicleCenterActionRequest;
@@ -102,6 +105,27 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     ? transitions[0]?.from_stage || undefined
     : current ? ORDER[ORDER.indexOf(current) - 1] : undefined;
   const canManage = hasRole("admin", "manager");
+  const reopenedInsuranceVisit = isReopenedInsuranceVisitPendingReview(visit);
+  const signedCancellationAt = reopenedInsuranceVisit && typeof claim?.cancelled_handover_signed_at === "string"
+    ? claim.cancelled_handover_signed_at : null;
+  const cancellation = transitions[0];
+  const canRegisterCancelledClaimReturn = canManage && Boolean(
+    signedCancellationAt && Number.isFinite(Date.parse(signedCancellationAt)) && claim?.status === "pending"
+    && entry.status !== "Draft" && entry.status !== "Cancelled"
+    && cancellation?.revision === visit?.workflow?.revision && cancellation?.source === "claim"
+    && cancellation?.from_stage === "arrived" && cancellation?.to_stage === "cancelled"
+    && !order && !entry.work_order_id && !entry.converted_work_order_id && !entry.__inferredOrderLink
+    && !visit?.hasFinalHandover && !visit?.handovers.some(row => row.status === "finalized")
+    && !visit?.hasSignedTemporaryRelease && !claim.delivered_at && !claim.vehicle_delivered_at
+  );
+  const returnEntryId = getArchivedCancelledClaimReturnEntryId(entry, visit?.workflow);
+  const recordedReturn = useQuery({
+    queryKey: ["vehicle_visit", "cancelled-claim-return", entryId, returnEntryId, profile?.tenant_id],
+    enabled: Boolean(returnEntryId && profile?.tenant_id && (canManage || hasRole("insurance", "supervisor"))),
+    queryFn: () => getCancelledClaimVehicleReturn(entryId),
+    retry: false, staleTime: 5_000,
+  });
+  const previousCancelledClaimVisitId = entry?.vehicle_condition?.cancelled_claim_return?.source_entry_id;
   const managerControlsAvailable = canManage && Boolean(profile?.tenant_id);
   const canConfirmExistingOrder=canManage && visit?.reviewReason==="work_order_link_conflict"
     && entry?.__inferredOrderLink && order?.id && order.vehicle_id===entry.vehicle_id
@@ -110,15 +134,18 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     && !entry.work_order_id && !entry.converted_work_order_id;
   const canAdvance = !visit?.reviewReason && Boolean(current) && current !== "cancelled" && current !== "delivered";
   const nextBlocker = getVehicleVisitNextBlocker(next, entry, hasRole, Boolean(visit?.hasFinalHandover), requirementsEnabled);
+  const canOpenClaimApproval = canAdvance && supervisor && nextBlocker === "claimApprovalRequired"
+    && billingKind === "insurance" && claim?.status === "pending" && Boolean(claim.id && onRequestClaimApproval);
   const canOpenHandover=canAdvance&&next==='delivered'&&nextBlocker==='signedHandoverRequired'&&(!requirementsEnabled||order?.status==='completed')
     &&safeOrderLink&&hasRole('admin','manager','supervisor')&&(!supervisor||Boolean(onRequestHandover));
   const canReviewOrder=canAdvance&&['finishWorkFirst','workOrderStatusInvalid','deliveryWorkOrderConflict'].includes(nextBlocker||'')
     &&safeOrderLink&&hasRole('admin','manager','supervisor','technician')&&(!supervisor||Boolean(onRequestWorkOrderStatus));
   const handleNext=useCallback(()=>{
-    if(canOpenHandover){if(supervisor)onRequestHandover?.();else inlineActions.current?.openOrderAction('delivery');}
+    if (canOpenClaimApproval) onRequestClaimApproval?.(claim.id);
+    else if(canOpenHandover){if(supervisor)onRequestHandover?.();else inlineActions.current?.openOrderAction('delivery');}
     else if(canReviewOrder){if(supervisor)onRequestWorkOrderStatus?.();else inlineActions.current?.openOrderAction('status');}
     else if(next&&!nextBlocker)beginTransition(next);
-  },[canOpenHandover,supervisor,onRequestHandover,canReviewOrder,onRequestWorkOrderStatus,next,nextBlocker,beginTransition]);
+  },[canOpenClaimApproval,onRequestClaimApproval,claim?.id,canOpenHandover,supervisor,onRequestHandover,canReviewOrder,onRequestWorkOrderStatus,next,nextBlocker,beginTransition]);
   // A list action only opens the canonical UI after a fresh read. Never submit
   // a transition, approval, arrival or handover from an effect or a stale card.
   useEffect(()=>{
@@ -283,7 +310,30 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
       </div>
     </div>
     <p className="text-sm text-muted-foreground">{t(billingKind === "insurance" ? "vehicleVisit.insuranceFlow" : "vehicleVisit.cashFlow")}</p>
-    {visit.reviewReason && <div className="flex items-start gap-2 rounded-lg border border-warning/50 bg-warning/5 p-3 text-sm text-warning"><ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />{t(`vehicleVisit.${visit.reviewReason}`, { defaultValue: visit.reviewReason })}</div>}
+    {visit.reviewReason && <div role="status" className="flex items-start gap-2 rounded-lg border border-warning/50 bg-warning/5 p-3 text-sm text-warning">
+      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <div className="min-w-0 space-y-2">
+        <p>{reopenedInsuranceVisit
+          ? t(signedCancellationAt ? "vehicleVisit.reopenedClaimSignedExit" : "vehicleVisit.reopenedClaimReview")
+          : t(`vehicleVisit.${visit.reviewReason}`, { defaultValue: visit.reviewReason })}</p>
+        {signedCancellationAt && !canManage && <p>{t("vehicleVisit.reopenedClaimReviewManager")}</p>}
+      </div>
+    </div>}
+    {canRegisterCancelledClaimReturn && signedCancellationAt && <VehicleReviewReturnAction
+      entryId={entryId} cancelledClaim={{ id: claim.id, signedAt: signedCancellationAt }}
+      onRegistered={() => {
+        void qc.invalidateQueries({ queryKey: ["vehicle_visit"] });
+        void qc.invalidateQueries({ queryKey: queryKeys.vehicleEntries.all });
+        void qc.invalidateQueries({ queryKey: queryKeys.insuranceClaims.all });
+        void qc.invalidateQueries({ queryKey: queryKeys.claimOperation(claim.id) });
+      }}
+    />}
+    {returnEntryId && recordedReturn.data?.entry_id === returnEntryId && <Button asChild variant="outline">
+      <Link to={`/vehicle-entry/${returnEntryId}`}>{t("vehicleVisit.openCancelledClaimReturn")}</Link>
+    </Button>}
+    {typeof previousCancelledClaimVisitId === "string" && isUuid(previousCancelledClaimVisitId) && previousCancelledClaimVisitId !== entryId && <Button asChild variant="outline">
+      <Link to={`/vehicle-entry/${previousCancelledClaimVisitId}`}>{t("vehicleVisit.openCancelledClaimPreviousVisit")}</Link>
+    </Button>}
     {canConfirmExistingOrder && <Button variant="outline" disabled={linkMutation.isPending} onClick={()=>linkMutation.mutate()}>
       {linkMutation.isPending && <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true"/>}{t("vehicleEntryLinks.confirm")} · <bdi className="ms-1">{order.order_number}</bdi>
     </Button>}
@@ -316,8 +366,8 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     <VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/>
     {!supervisor && <VehicleVisitInlineActions ref={inlineActions} entry={entry} onChanged={refreshVisit} hideDeliveryAction={Boolean(canOpenHandover)}/>}
     <div className="flex flex-wrap gap-2">
-      {!supervisor && <VehicleEntryInspectionAction entry={visit.entry} />}
-      {canAdvance && next && <Button variant={supervisor ? "default" : "outline"} disabled={(Boolean(nextBlocker)&&!canOpenHandover&&!canReviewOrder) || mutation.isPending} onClick={handleNext}><ArrowRight className="me-2 h-4 w-4 rtl:rotate-180" aria-hidden="true" />{canReviewOrder?t('vehicleVisitWorkspace.reviewOrder'):`${t("vehicleVisit.next")}: ${stageLabel(next)}`}</Button>}
+      {!supervisor && <VehicleEntryInspectionAction entry={visit.entry} tab={getVehicleCenterTab(visit)} />}
+      {canAdvance && next && <Button variant={supervisor ? "default" : "outline"} disabled={(Boolean(nextBlocker)&&!canOpenClaimApproval&&!canOpenHandover&&!canReviewOrder) || mutation.isPending} onClick={handleNext}><ArrowRight className="me-2 h-4 w-4 rtl:rotate-180" aria-hidden="true" />{canOpenClaimApproval ? t("vehicleVisitMessages.approve") : canReviewOrder?t('vehicleVisitWorkspace.reviewOrder'):`${t("vehicleVisit.next")}: ${stageLabel(next)}`}</Button>}
       {!supervisor && canManage && !managerControlsAvailable && current && previous && <Button variant="outline" disabled={Boolean(reverseBlocker)} onClick={() => beginTransition(previous)}><ArrowDown className="me-2 h-4 w-4" />{t("vehicleVisit.back")}</Button>}
       {!supervisor && !claim && canManage && !visit.reviewReason && current !== "cancelled" && current !== "delivered" && current &&
         <Button variant="outline" disabled={Boolean(cancelBlocker)} onClick={() => beginTransition('cancelled')}>{t("vehicleVisit.cancel")}</Button>}
@@ -326,9 +376,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     {!supervisor && canManage && !managerControlsAvailable && reverseBlocker && <div role="status" className="space-y-2 rounded-lg border border-warning/40 p-3 text-sm">
       <p>{t("supervisorWorkspace:reverseSourceFirst")}</p>
     </div>}
-    {canAdvance && nextBlocker && <div role="status" className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">{nextBlocker==='deliveryWorkOrderConflict'?t('vehicleVisitWorkspace.deliveryConflict'):t(`vehicleVisit.${nextBlocker}`)}{supervisor && prerequisiteHref && !canReviewOrder && <>{" "}{supervisor && nextBlocker === "claimApprovalRequired"
-      ? <Button variant="outline" disabled={!onRequestClaimApproval} onClick={onRequestClaimApproval}>{t("supervisorWorkspace:approveHere")}</Button>
-      : supervisor && ["workOrderStatusInvalid", "finishWorkFirst"].includes(nextBlocker) && onRequestWorkOrderStatus
+    {canAdvance && nextBlocker && <div role="status" className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm">{nextBlocker==='deliveryWorkOrderConflict'?t('vehicleVisitWorkspace.deliveryConflict'):t(`vehicleVisit.${nextBlocker}`)}{supervisor && prerequisiteHref && !canReviewOrder && nextBlocker !== "claimApprovalRequired" && <>{" "}{["workOrderStatusInvalid", "finishWorkFirst"].includes(nextBlocker) && onRequestWorkOrderStatus
       ? <Button variant="outline" onClick={onRequestWorkOrderStatus}>{t("vehicleVisit.openPrerequisite")}</Button>
       : <Link to={prerequisiteHref} className="inline-flex min-h-11 items-center font-semibold underline">{t("vehicleVisit.openPrerequisite")}</Link>}</>}</div>}
     {!supervisor && !claim && canManage && !visit.reviewReason && current !== "cancelled" && current !== "delivered" && cancelBlocker &&
@@ -345,7 +393,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
         {cancelBlocker && <p className="text-xs text-muted-foreground">{t(`vehicleVisit.${cancelBlocker}`)}</p>}
       </div>
     </details>}
-    {visit.reviewReason && <p className="text-sm text-muted-foreground">{t("vehicleVisit.reviewBlocked")}</p>}
+    {visit.reviewReason && !reopenedInsuranceVisit && <p className="text-sm text-muted-foreground">{t("vehicleVisit.reviewBlocked")}</p>}
     <details className="rounded-lg border border-border p-3" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer font-semibold">{t("vehicleVisit.history")}{(!supervisor && !compact) || historyQuery.isSuccess ? ` (${transitions.length})` : ""}</summary>
       <div className="mt-3 space-y-2">
@@ -361,7 +409,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     </details>
 
     <Dialog open={Boolean(target)} onOpenChange={(open) => { if (!open && !mutation.isPending) setTarget(null); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto" dir={i18n.dir()}>
+      <DialogContent layout={supervisor ? "safe" : "default"} className={supervisor ? "overflow-y-auto" : "max-h-[90dvh] overflow-y-auto"} dir={i18n.dir()}>
         <DialogHeader><DialogTitle>{t("vehicleVisit.transition")}: {stageLabel(target)}</DialogTitle><DialogDescription>{t("vehicleVisit.subtitle")}</DialogDescription></DialogHeader>
         <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }}>
           <label className="block text-sm">{t("vehicleVisit.occurredAt")}<Input type="datetime-local" required value={occurredAt} onChange={(event) => setOccurredAt(event.target.value)} /></label>
@@ -384,7 +432,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
       </DialogContent>
     </Dialog>
     <Dialog open={custodyOpen} onOpenChange={(open) => { if (!custodyMutation.isPending) setCustodyOpen(open); }}>
-      <DialogContent>
+      <DialogContent layout={supervisor ? "safe" : "default"} dir={i18n.dir()}>
         <DialogHeader><DialogTitle>{t("vehicleVisit.reviewCustody")}</DialogTitle><DialogDescription>{t("vehicleVisit.reviewCustodyDescription")}</DialogDescription></DialogHeader>
         <div className="space-y-3 text-sm">
           <p>{t("vehicleVisit.entryLocation")}: {presenceLabel(entry.vehicle_location)}</p>

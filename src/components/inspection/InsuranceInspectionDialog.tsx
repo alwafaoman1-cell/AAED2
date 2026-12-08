@@ -28,7 +28,7 @@ import { useInsuranceClaims } from "@/hooks/useInsuranceClaims";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import type { VehicleEntryInspectionContext } from "@/lib/vehicleEntryInspection";
+import { getVehicleInspectionErrorKey, type VehicleEntryInspectionContext } from "@/lib/vehicleEntryInspection";
 import "@/i18n/vehicleEntryInspection";
 
 interface Props {
@@ -363,7 +363,11 @@ export default function InsuranceInspectionDialog({ open, onOpenChange, preselec
       savedCodeRef.current = saved.id;
       setMeta(m => ({ ...m, reportNo: saved.id }));
       insuranceInspectionStore.prime(saved.id, saved.report);
-      await inspectionsStore.refresh();
+      // The RPC already confirmed the exact report and its links. A list
+      // read failing afterwards must not turn a committed save into an error.
+      void inspectionsStore.refreshSummary(saved.id).catch((error: unknown) => {
+        console.warn("[inspectionsStore] saved report summary refresh failed", getVehicleInspectionErrorKey(error, "load"));
+      });
       if (entryContext) {
         void queryClient.invalidateQueries({ queryKey: ["insurance_claims"] });
         void queryClient.invalidateQueries({ queryKey: ["vehicle_visit"] });
@@ -396,7 +400,7 @@ export default function InsuranceInspectionDialog({ open, onOpenChange, preselec
       toast.success(entryContext ? t("saved", { number: saved.id }) : `Saved report ${saved.id}`);
       onOpenChange(false);
     } catch (error) {
-      toast.error(entryContext ? t("saveFailed") : `تعذّر حفظ التقرير: ${(error as Error)?.message || "خطأ غير معروف"}`);
+      toast.error(entryContext ? t(getVehicleInspectionErrorKey(error, "save")) : `تعذّر حفظ التقرير: ${(error as Error)?.message || "خطأ غير معروف"}`);
     } finally { setSaveBusy(false); }
   }
 
@@ -408,12 +412,15 @@ export default function InsuranceInspectionDialog({ open, onOpenChange, preselec
       return;
     }
     setSaveBusy(true);
+    let confirmedCode: string | undefined;
     try {
       const saved = await persistInspection();
+      confirmedCode = saved.id;
       generateInsuranceInspectionPdf(saved.data);
       toast.success(`Generated report ${saved.id}`);
     } catch (error) {
-      toast.error(`تعذّر حفظ التقرير: ${(error as Error)?.message || "خطأ غير معروف"}`);
+      toast.error(confirmedCode ? t("printAfterSaveFailed", { number: confirmedCode })
+        : entryContext ? t(getVehicleInspectionErrorKey(error, "save")) : `تعذّر حفظ التقرير: ${(error as Error)?.message || "خطأ غير معروف"}`);
     } finally { setSaveBusy(false); }
   }
 
@@ -423,16 +430,19 @@ export default function InsuranceInspectionDialog({ open, onOpenChange, preselec
       toast.error("Claim No. or Reg No. is required");
       return;
     }
+    let confirmedCode: string | undefined;
     try {
       setPdfBusy(true);
       toast.loading("جارٍ تحضير ملف PDF...", { id: "ins-pdf" });
       const saved = await persistInspection();
+      confirmedCode = saved.id;
       const blob = await generateInsuranceInspectionPdfBlob(saved.data, `Inspection_${saved.id}`, true);
       if (blob.size === 0) throw new Error("Empty PDF file");
       toast.success(`تم تنزيل التقرير ${saved.id}`, { id: "ins-pdf" });
-    } catch (e) {
-      console.error(e);
-      toast.error("تعذّر تنزيل الـ PDF: " + ((e as Error)?.message || "خطأ غير معروف"), { id: "ins-pdf" });
+    } catch (error) {
+      toast.error(confirmedCode ? t("pdfAfterSaveFailed", { number: confirmedCode })
+        : entryContext ? t(getVehicleInspectionErrorKey(error, "save"))
+          : "تعذّر تنزيل الـ PDF: " + ((error as Error)?.message || "خطأ غير معروف"), { id: "ins-pdf" });
     } finally {
       setPdfBusy(false);
     }

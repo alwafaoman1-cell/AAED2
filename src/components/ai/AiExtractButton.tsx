@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Sparkles, Loader2, Camera, Upload } from "lucide-react";
+import { Sparkles, Loader2, Camera, Files } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -34,6 +34,9 @@ interface Props {
   variant?: "default" | "outline" | "secondary" | "ghost";
   size?: "default" | "sm" | "lg" | "icon";
   className?: string;
+  sourceLayout?: "all" | "camera-and-files";
+  disabled?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 const INSURANCE_REVIEW_FIELDS = [
@@ -69,9 +72,18 @@ export default function AiExtractButton({
   variant = "outline",
   size = "sm",
   className = "",
+  sourceLayout = "all",
+  disabled = false,
+  onBusyChange,
 }: Props) {
   const { i18n } = useTranslation();
   const english = i18n.language?.startsWith("en") || false;
+  const compactSources = sourceLayout === "camera-and-files";
+  const cameraLabel = english
+    ? compactSources ? "Capture with camera" : "Camera"
+    : compactSources ? "التقاط بالكاميرا" : "كاميرا";
+  const sourceButtonClass = compactSources ? "gap-1.5 px-3" : "gap-1.5";
+  const FileSourceIcon = compactSources ? Files : Sparkles;
   const { profile } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -95,11 +107,13 @@ export default function AiExtractButton({
   })[progress.stage];
 
   async function handleFile(file: File): Promise<boolean> {
+    if (disabled || busy) return false;
     if (file.size > 12 * 1024 * 1024) {
-      toast.error("الملف كبير جداً (الحد الأقصى 12MB)");
+      toast.error(english ? "The file exceeds the 12 MB limit." : "الملف كبير جداً (الحد الأقصى 12MB)");
       return false;
     }
     setBusy(true);
+    onBusyChange?.(true);
     const tid = toast.loading(nativeEnabled
       ? english ? "Reading and validating the document…" : "جارٍ قراءة المستند والتحقق من بياناته…"
       : "جارٍ تحليل المستند بالذكاء الاصطناعي…");
@@ -146,6 +160,7 @@ export default function AiExtractButton({
       return false;
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
       setProgress(null);
       if (fileRef.current) fileRef.current.value = "";
       if (cameraRef.current) cameraRef.current.value = "";
@@ -187,31 +202,31 @@ export default function AiExtractButton({
           if (f) void handleFile(f);
         }}
       />
-      <div className="flex flex-wrap gap-2">
-        {nativeEnabled && <Button type="button" variant={variant} size={size} disabled={busy} onClick={() => setScannerOpen(true)} className="gap-1.5">
+      <div className={compactSources ? "grid gap-2 min-[380px]:grid-cols-2" : "flex flex-wrap gap-2"}>
+        {nativeEnabled && !compactSources && <Button type="button" variant={variant} size={size} disabled={disabled || busy} onClick={() => setScannerOpen(true)} className="gap-1.5">
           <Camera size={14} className="text-primary" />{english ? "Scan with camera" : "مسح بالكاميرا"}
         </Button>}
         <Button
           type="button"
           variant={variant}
           size={size}
-          disabled={busy}
+          disabled={disabled || busy}
           onClick={() => cameraRef.current?.click()}
-          className="gap-1.5"
-          title="التقاط صورة بالكاميرا"
+          className={sourceButtonClass}
+          title={english ? "Capture a photo with the camera" : "التقاط صورة بالكاميرا"}
         >
           {busy ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} className="text-primary" />}
-          {english ? "Camera" : "كاميرا"}
+          {cameraLabel}
         </Button>
         <Button
           type="button"
           variant={variant}
           size={size}
-          disabled={busy}
+          disabled={disabled || busy}
           onClick={() => fileRef.current?.click()}
-          className="gap-1.5"
+          className={sourceButtonClass}
         >
-          {busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} className="text-primary" />}
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <FileSourceIcon size={14} className="text-primary" />}
           {english && label === "تعبئة تلقائية من صورة/PDF" ? "Auto-fill from image/PDF" : label}
         </Button>
       </div>
@@ -265,7 +280,7 @@ export default function AiExtractButton({
           setDocumentFile(null);
         }}
       />
-      {nativeEnabled && <DocumentScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onExtract={handleFile} />}
+      {nativeEnabled && !compactSources && <DocumentScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onExtract={handleFile} />}
     </div>
   );
 }

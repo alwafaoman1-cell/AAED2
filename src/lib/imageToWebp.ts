@@ -8,6 +8,10 @@ export interface WebpOptions {
   maxDimension?: number;
   /** Re-encode existing WebP images too (useful for large camera uploads). */
   reencodeWebp?: boolean;
+  /** Allows conversion when the original format cannot be stored. */
+  forceWebp?: boolean;
+  /** Allows a smaller JPEG when the browser cannot encode WebP. */
+  fallbackToJpeg?: boolean;
 }
 
 const SKIP_TYPES = new Set(["image/gif", "image/svg+xml", "image/webp"]);
@@ -52,16 +56,24 @@ export async function convertImageToWebp(
     if (!ctx) return file;
     ctx.drawImage(img, 0, 0, w, h);
 
-    const blob: Blob | null = await new Promise((resolve) =>
-      canvas.toBlob((b) => resolve(b), "image/webp", quality),
-    );
-    if (!blob || blob.type !== "image/webp") return file;
+    const encode = (type: string) => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
+    let blob = await encode("image/webp");
+    if (blob?.type !== "image/webp") {
+      if (!opts.fallbackToJpeg) return file;
+      // Use the white paper background of the inspection PDF for transparent annotations.
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, w, h);
+      blob = await encode("image/jpeg");
+      if (!blob || blob.type !== "image/jpeg") return file;
+    }
     // Never replace a smaller original with a larger encoded copy.
-    if (blob.size >= file.size) return file;
+    if (!opts.forceWebp && blob.size >= file.size) return file;
 
     const baseName = (file.name || "image").replace(/\.[^.]+$/, "");
-    return new File([blob], `${baseName}.webp`, {
-      type: "image/webp",
+    const extension = blob.type === "image/jpeg" ? "jpg" : "webp";
+    return new File([blob], `${baseName}.${extension}`, {
+      type: blob.type,
       lastModified: Date.now(),
     });
   } catch {

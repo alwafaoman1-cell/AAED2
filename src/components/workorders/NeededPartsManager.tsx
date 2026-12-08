@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, Trash2, Package, MessageCircle, Printer, Truck, Receipt } from "lucide-react";
+import { Plus, Trash2, Package, MessageCircle, Printer, Truck, Receipt, FileText } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import { useTranslation } from "react-i18next";
 interface Props {
   order: WorkOrder;
   onPrintRequest: () => void;
+  onCreateQuote?: () => void;
   onSendWhatsApp?: () => void;
   onSendToSuppliers?: () => void;
   onConvertToExpense?: (part: NeededPart) => void;
@@ -43,7 +44,7 @@ const STATUS_EN: Record<NeededPartStatus, string> = {
   received: "Received",
 };
 
-export default function NeededPartsManager({ order, onPrintRequest, onSendWhatsApp, onSendToSuppliers, onConvertToExpense, onOpenExpense, allowEdit }: Props) {
+export default function NeededPartsManager({ order, onPrintRequest, onCreateQuote, onSendWhatsApp, onSendToSuppliers, onConvertToExpense, onOpenExpense, allowEdit }: Props) {
   const { i18n } = useTranslation();
   const isEnglish = i18n.language.startsWith("en");
   const label = (ar: string, en: string) => isEnglish ? en : ar;
@@ -160,6 +161,18 @@ export default function NeededPartsManager({ order, onPrintRequest, onSendWhatsA
           {allowEdit && (
             <Button type="button" size="sm" onClick={() => setIsAdding((value) => !value)} aria-expanded={isAdding} aria-controls="needed-parts-editor" className="min-h-9 gap-1 gradient-gold text-primary-foreground">
               <Plus size={14} /> {isAdding ? label("إغلاق المحرر", "Close editor") : label("إضافة قطعة", "Add part")}
+            </Button>
+          )}
+          {onCreateQuote && parts.some((part) => typeof part.name === "string" && part.name.trim()) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onCreateQuote}
+              disabled={bulkSaving || partSaving || partActionId !== null}
+              className="min-h-9 gap-1 border-primary/40 text-primary hover:bg-primary/10"
+            >
+              <FileText size={14} aria-hidden="true" /> {label("عرض سعر للقطع", "Quote spare parts")}
             </Button>
           )}
           {parts.length > 0 && onSendToSuppliers && (

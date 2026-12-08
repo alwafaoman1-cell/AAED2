@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import { ThemeProvider } from "@/contexts/ThemeContext";
 
 const mocks = vi.hoisted(() => ({ page: vi.fn(), legacy: vi.fn(), linked: vi.fn(), read: vi.fn(), from: vi.fn(), send: vi.fn(), can: true }));
 vi.mock("@/lib/vehicleVisitLifecycle", () => ({
+  VEHICLE_CENTER_RECENT_PAGE_SIZE: 10,
   VISIT_STAGES: ["arrived", "approved", "in_progress", "ready", "delivered", "cancelled", "needs_review"],
   listVehicleVisitCenterPage: mocks.page, getLinkedVehicleVisit: mocks.linked,
   getVehicleCenterTab: vi.fn().mockReturnValue("with_customer"),
@@ -109,7 +110,6 @@ describe("supervisor identities and source contracts", () => {
     const legacy = supervisorVehicleFromLegacy(order());
     expect(legacy.custody).toBe("needs_review");
     expect(supervisorCanOpenAction(legacy, "stages")).toBe(false);
-    expect(supervisorCanOpenAction(legacy, "photos")).toBe(true);
     expect(supervisorEntryPath(legacy)).toBe(`/supervisor/entry/new?work_order=${ORDER_ID}`);
   });
   it("existing visits open only supervisor routes", () => {
@@ -165,16 +165,214 @@ describe("supervisor active-tab loading", () => {
     fireEvent.click(screen.getByRole("button", { name: "Display theme" }));
     await waitFor(() => expect(document.documentElement.classList.contains("dark")).toBe(true));
   });
-  it("loads only active visits initially and terminal/legacy data only when selected", async () => {
+  it("waits for the foreground records before loading the overdue badge", async () => {
+    let resolveActive!: (response: { items: VehicleVisitItem[]; total: number }) => void;
+    const active = new Promise<{ items: VehicleVisitItem[]; total: number }>((resolve) => { resolveActive = resolve; });
+    mocks.page.mockImplementation(({ tab }) => tab === "active" ? active : Promise.resolve({ items: [], total: 22 }));
+    renderWorkspace();
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tab: "active" })));
+    expect(screen.queryByRole("button", { name: "Overdue vehicles: 22" })).toBeNull();
+    resolveActive({ items: [visit({ entry_number: "ENT-RECENT" })], total: 1 });
+    expect(await screen.findByRole("article", { name: /ENT-RECENT/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Overdue vehicles: 22" })).toBeTruthy();
+    expect(mocks.page).toHaveBeenNthCalledWith(2, expect.objectContaining({ tab: "overdue", page: 1 }));
+  });
+  it("lets a direct overdue click load without waiting for the recent list", async () => {
+    mocks.page.mockImplementation(({ tab }) => tab === "active" ? new Promise(() => {})
+      : Promise.resolve({ items: [visit({ entry_number: "ENT-LATE" })], total: 1 }));
     renderWorkspace();
     await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(1));
-    expect(mocks.page.mock.calls[0][0].tab).toBe("in_workshop");
+    fireEvent.click(screen.getByRole("button", { name: "Vehicles overdue by more than 25 days" }));
+    expect(await screen.findByRole("article", { name: /ENT-LATE/ })).toBeTruthy();
+    expect(mocks.page).toHaveBeenCalledTimes(2);
+    expect(mocks.page).toHaveBeenNthCalledWith(2, expect.objectContaining({ tab: "overdue", page: 1 }));
+  });
+  it("loads the latest ten active visits in one request and opens older records explicitly", async () => {
+    mocks.page.mockResolvedValue({ items: Array.from({ length: 10 }, (_, index) =>
+      visit({ id: `entry-${index}`, entry_number: `ENT-RECENT-${index}` })), total: 32 });
+    renderWorkspace();
+    await waitFor(() => expect(mocks.page.mock.calls.filter(([request]) => request.tab === "active")).toHaveLength(1));
+    expect(mocks.page).toHaveBeenCalledWith({ tab: "active", page: 1, pageSize: 10, filters: { channel: "all", stage: "all" } });
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(10));
+    expect(screen.getByRole("heading", { name: "Latest 10 active vehicles" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
     expect(mocks.legacy).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Delivered" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show all vehicles" }));
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledWith(expect.objectContaining({ tab: "all", pageSize: 20 })));
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Custody"), { target: { value: "delivered" } });
     await waitFor(() => expect(mocks.page).toHaveBeenCalledWith(expect.objectContaining({ tab: "delivered" })));
     expect(mocks.page.mock.calls.some(([request]) => request.tab === "cancelled")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Older orders" }));
+    fireEvent.change(screen.getByLabelText("Custody"), { target: { value: "legacy" } });
     await waitFor(() => expect(mocks.legacy).toHaveBeenCalledTimes(1));
+  });
+  it("waits for explicit plate search and normalizes Arabic plate digits and letters across all visits", async () => {
+    mocks.page.mockImplementation(async ({ tab, filters }) => tab === "all" && filters.plateDigits
+      ? { items: [visit({ id: "matched-entry", entry_number: "ENT-MATCH", vehicle_snapshot: { plate_number: "١٢٣٤ م" } })], total: 1 }
+      : { items: [], total: 0 });
+    renderWorkspace();
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(2));
+    const number = screen.getByRole("textbox", { name: "Plate number" });
+    const letters = screen.getByRole("textbox", { name: "Plate letters (optional)" });
+    expect(number).toHaveAttribute("inputmode", "numeric");
+    expect(letters).not.toHaveAttribute("inputmode", "numeric");
+    fireEvent.change(number, { target: { value: "١٢٣٤" } });
+    fireEvent.change(letters, { target: { value: "م" } });
+    expect(number).toHaveValue("1234");
+    expect(letters).toHaveValue("M");
+    expect(mocks.page).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await waitFor(() => expect(mocks.page).toHaveBeenLastCalledWith({ tab: "all", page: 1, pageSize: 20,
+      filters: { channel: "all", stage: "all", plateDigits: "1234", plateLetters: "M" } }));
+    const matched = await screen.findByRole("article", { name: "ENT-MATCH · M 1234" });
+    expect(within(matched).getByRole("button", { name: "Update stage" })).toBeTruthy();
+    expect(screen.getByText("1 matching visit")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
+    expect(screen.getByRole("heading", { name: "Latest 10 active vehicles" })).toBeTruthy();
+    expect(number).toHaveValue("");
+    expect(letters).toHaveValue("");
+  });
+  it("searches every custody, stage and channel while keeping the previous filtered page", async () => {
+    mocks.page.mockImplementation(async ({ page, filters }) => ({
+      items: [visit({ entry_number: filters.plateDigits ? `ENT-SEARCH-${filters.plateDigits}-${page}` : `ENT-LIST-${page}` })],
+      total: 32,
+    }));
+    renderWorkspace();
+    await screen.findByRole("article", { name: /ENT-LIST-1/ });
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.change(screen.getByLabelText("Custody"), { target: { value: "delivered" } });
+    fireEvent.change(screen.getByLabelText("Billing channel"), { target: { value: "insurance" } });
+    fireEvent.change(screen.getByLabelText("Repair stage"), { target: { value: "delivered" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-LIST-2/ });
+
+    const input = screen.getByRole("textbox", { name: "Plate number" });
+    fireEvent.change(input, { target: { value: "1234" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await screen.findByRole("article", { name: /ENT-SEARCH-1234-1/ });
+    expect(mocks.page).toHaveBeenLastCalledWith({
+      tab: "all", page: 1, pageSize: 20, filters: { channel: "all", stage: "all", plateDigits: "1234", plateLetters: "" },
+    });
+    expect(screen.queryByRole("combobox", { name: "Custody" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-SEARCH-1234-2/ });
+
+    fireEvent.change(input, { target: { value: "5678" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await screen.findByRole("article", { name: /ENT-SEARCH-5678-1/ });
+    fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
+    await screen.findByRole("article", { name: /ENT-LIST-2/ });
+    expect(screen.getByLabelText("Custody")).toHaveValue("delivered");
+    expect(screen.getByLabelText("Billing channel")).toHaveValue("insurance");
+    expect(screen.getByLabelText("Repair stage")).toHaveValue("delivered");
+    expect(screen.getByText("Page 2 of 2")).toBeTruthy();
+  });
+  it("shows plate validation without changing the current list or querying for malformed input", async () => {
+    await i18n.changeLanguage("ar");
+    renderWorkspace();
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(2));
+    fireEvent.change(screen.getByRole("textbox", { name: "رقم اللوحة" }), { target: { value: "AB" } });
+    fireEvent.click(screen.getByRole("button", { name: "بحث" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("أدخل من رقم واحد إلى 7 أرقام للوحة");
+    expect(screen.getByRole("heading", { name: "آخر 10 مركبات نشطة" })).toBeTruthy();
+    expect(mocks.page).toHaveBeenCalledTimes(2);
+  });
+  it("opens the counted overdue list and restores the prior plate results and page", async () => {
+    mocks.page.mockImplementation(async ({ tab, filters, page }) => {
+      if (tab === "overdue") {
+        return { items: [visit({ id: `overdue-${page}`, entry_number: `ENT-OVERDUE-${page}` })], total: 21 };
+      }
+      return filters.plateDigits
+        ? { items: [visit({ entry_number: `ENT-PLATE-${page}` })], total: 24 }
+        : { items: [], total: 0 };
+    });
+    renderWorkspace();
+    const overdueButton = await screen.findByRole("button", { name: "Overdue vehicles: 21" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Plate number" }), { target: { value: "2988" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-PLATE-2/ });
+
+    fireEvent.click(overdueButton);
+    await screen.findByRole("article", { name: /ENT-OVERDUE-1/ });
+    expect(overdueButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("21 matching visits")).toBeTruthy();
+    expect(mocks.page.mock.calls.filter(([request]) => request.tab === "overdue" && request.page === 1)).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-OVERDUE-2/ });
+    expect(mocks.page).toHaveBeenCalledWith({ tab: "overdue", page: 2, pageSize: 20, filters: {} });
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
+    await screen.findByRole("article", { name: /ENT-PLATE-2/ });
+    expect(screen.getByRole("heading", { name: "Results for plate 2988" })).toBeTruthy();
+    expect(overdueButton).toHaveAttribute("aria-pressed", "false");
+  });
+  it("splits a full pasted plate into numbers and letters in the Arabic interface", async () => {
+    await i18n.changeLanguage("ar");
+    renderWorkspace();
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(2));
+    const number = screen.getByRole("textbox", { name: "رقم اللوحة" });
+    const letters = screen.getByRole("textbox", { name: "حروف اللوحة (اختياري)" });
+    fireEvent.paste(number, { clipboardData: { getData: () => "م ٠٢٩٨٨" } });
+    expect(number).toHaveAttribute("inputmode", "numeric");
+    expect(number).toHaveValue("02988");
+    expect(letters).toHaveValue("M");
+    fireEvent.click(screen.getByRole("button", { name: "بحث" }));
+    await waitFor(() => expect(mocks.page).toHaveBeenLastCalledWith({
+      tab: "all", page: 1, pageSize: 20, filters: { channel: "all", stage: "all", plateDigits: "02988", plateLetters: "M" },
+    }));
+  });
+  it("opens the general search from Filters and restores the prior filtered page", async () => {
+    mocks.page.mockImplementation(async ({ tab, filters, page }) => {
+      if (tab === "overdue") return { items: [], total: 0 };
+      return { items: [visit({ entry_number: filters.supervisorSearch ? `ENT-GENERAL-${page}` : `ENT-LIST-${page}` })], total: 25 };
+    });
+    renderWorkspace();
+    await screen.findByRole("article", { name: /ENT-LIST-1/ });
+    const filters = screen.getByRole("button", { name: "Filters" });
+    expect(filters).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("searchbox", { name: "General search" })).toBeNull();
+    fireEvent.click(filters);
+    expect(filters).toHaveAttribute("aria-expanded", "true");
+    fireEvent.change(screen.getByLabelText("Custody"), { target: { value: "delivered" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-LIST-2/ });
+
+    const search = screen.getByRole("searchbox", { name: "General search" });
+    expect(screen.getByRole("button", { name: "Search records" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Plate number" }), { target: { value: "2988" } });
+    fireEvent.change(search, { target: { value: "  Toyota Camry  " } });
+    expect(mocks.page.mock.calls.some(([request]) => request.filters.supervisorSearch)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Search records" }));
+    await screen.findByRole("article", { name: /ENT-GENERAL-1/ });
+    expect(mocks.page).toHaveBeenLastCalledWith({
+      tab: "all", page: 1, pageSize: 20, filters: { channel: "all", stage: "all", supervisorSearch: "Toyota Camry" },
+    });
+    expect(screen.getByRole("heading", { name: "Results for Toyota Camry" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("article", { name: /ENT-GENERAL-2/ });
+    fireEvent.click(screen.getByRole("button", { name: "Overdue vehicles: 0" }));
+    await screen.findByRole("heading", { name: "Vehicles overdue by more than 25 days" });
+    fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
+    await screen.findByRole("article", { name: /ENT-GENERAL-2/ });
+    fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
+    await screen.findByRole("article", { name: /ENT-LIST-2/ });
+    expect(screen.getByLabelText("Custody")).toHaveValue("delivered");
+    expect(search).toHaveValue("");
+  });
+  it("keeps the previous list available when the overdue count fails", async () => {
+    mocks.page.mockImplementation(async ({ tab }) => {
+      if (tab === "overdue") throw new Error("offline");
+      return { items: [visit({ entry_number: "ENT-RECENT" })], total: 1 };
+    });
+    renderWorkspace();
+    await screen.findByRole("article", { name: /ENT-RECENT/ });
+    const overdueButton = screen.getByRole("button", { name: "Vehicles overdue by more than 25 days" });
+    await waitFor(() => expect(overdueButton).toHaveTextContent("—"));
+    fireEvent.click(overdueButton);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load confirmed records");
+    fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
+    expect(await screen.findByRole("article", { name: /ENT-RECENT/ })).toBeTruthy();
   });
   it("renders a retry error, not a false empty result", async () => {
     mocks.page.mockRejectedValue(new Error("offline")); renderWorkspace();
@@ -184,9 +382,9 @@ describe("supervisor active-tab loading", () => {
   it("keeps legacy fallback and entry/expense creation behind their permissions", async () => {
     mocks.can = false; renderWorkspace();
     await waitFor(() => expect(mocks.page).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: "Older orders" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Older orders", hidden: true })).toBeNull();
     expect(screen.queryByRole("button", { name: "Vehicle entry" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Workshop expense" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Workshop actions" })).toBeNull();
     expect(mocks.legacy).not.toHaveBeenCalled();
   });
 });

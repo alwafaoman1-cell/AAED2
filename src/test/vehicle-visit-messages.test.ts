@@ -255,7 +255,8 @@ describe("vehicle visit messages: identity, review and manual delivery", () => {
     expect(component).toContain("reviewed !== reviewIdentity"); expect(component).not.toMatch(/useEffect\(\s*\(\)\s*=>\s*sendVehicleVisitMessage/);
     expect(component).toContain('aria-label={tr("body")}');
     const approval = readFileSync("src/components/supervisor/SupervisorClaimApproval.tsx", "utf8");
-    expect(approval).toContain('profile?.role === "admin" || profile?.role === "manager"');
+    expect(approval).toContain("allowSupervisor = false");
+    expect(component).not.toContain("allowSupervisor");
     expect(approval).toContain("useUpdateClaimStatus"); expect(approval).not.toContain("navigate(");
   });
 });

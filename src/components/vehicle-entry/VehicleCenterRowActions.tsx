@@ -9,7 +9,7 @@ import Can from "@/components/Can";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { canInspectVehicleEntry } from "@/lib/vehicleEntryInspection";
+import { canInspectVehicleEntry, vehicleEntryInspectionPath } from "@/lib/vehicleEntryInspection";
 import { getVehicleCenterPrimaryAction, type VehicleCenterActionRequest } from "@/lib/vehicleCenterPresentation";
 import type { VehicleCenterTab } from "@/lib/vehicleVisitLifecycle";
 import "@/i18n/vehicleEntryInspection";
@@ -37,8 +37,8 @@ export function VehicleCenterRowActions({ row, tab, details, onOpen }: {
         <DropdownMenuItem onSelect={() => onOpen(row)} aria-label={`${t("vehicleVisit.manageLocationAndStage")} · ${number}`}><MapPin className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleVisit.manageLocationAndStage")}</DropdownMenuItem>
         {details && <DropdownMenuItem onSelect={() => setDetailsOpen(true)}><FileText className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleCenterMobile.visitDetails")}</DropdownMenuItem>}
         <DropdownMenuItem asChild><Link to={recordUrl}>{t("vehicleCenterMobile.openRecord")}</Link></DropdownMenuItem>
-        {canInspectVehicleEntry(row) && <Can module="Insurance Inspection" action="Create/Edit"><DropdownMenuItem asChild>
-          <Link to={`/inspection/insurance/new?entry=${encodeURIComponent(row.id)}`} aria-label={t("vehicleEntryInspection:actionFor", { number: row.entry_number })}><ClipboardCheck className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleEntryInspection:action")}</Link>
+        {canInspectVehicleEntry(row, tab) && <Can module="Insurance Inspection" action="Create/Edit"><DropdownMenuItem asChild>
+          <Link to={vehicleEntryInspectionPath(row.id)} aria-label={t("vehicleEntryInspection:actionFor", { number: row.entry_number })}><ClipboardCheck className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleEntryInspection:action")}</Link>
         </DropdownMenuItem></Can>}
       </DropdownMenuContent>
     </DropdownMenu>

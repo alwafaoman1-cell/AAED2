@@ -7,11 +7,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import Can from "@/components/Can";
+import { VehicleEntryInspectionAction } from "@/components/vehicle-entry/VehicleEntryInspectionAction";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { queryKeys } from "@/lib/queryKeys";
-import { getVehicleVisitDetail } from "@/lib/vehicleVisitLifecycle";
+import { getVehicleCenterTab, getVehicleVisitDetail } from "@/lib/vehicleVisitLifecycle";
 import { buildVehicleEntryHtml, getVehicleEntry } from "@/lib/vehicleEntryService";
 import { getVehicleEntryPrintSource } from "@/lib/vehicleEntryPrintSource";
 import { getTemplateSettingsAsync } from "@/lib/pdfGenerator";
@@ -23,6 +24,7 @@ import {AlertDialog,AlertDialogAction,AlertDialogCancel,AlertDialogContent,Alert
 import { useSupervisorTheme } from "@/hooks/useSupervisorTheme";
 import {isVehicleVisitAwaitingArrival} from '@/lib/vehicleVisitIntake';
 import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
+import { listVehicleEntryOperationalPhotos } from "@/lib/linkedOperationalDocuments";
 
 const EntryForm = lazy(() => import("@/pages/vehicle-entry/VehicleEntryForm"));
 const ReleasePage = lazy(() => import("@/pages/vehicle-entry/VehicleInspectionReleasePage"));
@@ -40,14 +42,14 @@ export default function SupervisorEntryWorkspace({ view = "form" }: { view?: "fo
   const back=()=>{if(pending)return;if(hasUnsavedWork())setLeaveOpen(true);else navigate("/supervisor");};
   const loading = <p role="status" className="flex items-center justify-center gap-2 p-8 text-sm"><LoaderCircle aria-hidden="true" className="h-5 w-5 animate-spin" />{t("supervisorEntry:loading")}</p>;
   return <div className="min-h-dvh bg-background text-foreground" dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"}>
-    <header className="sticky top-0 z-30 border-b border-border bg-background/95 px-4 py-3 backdrop-blur">
+    <header className="app-top-bar supervisor-top-bar sticky top-0 z-30 border-b border-border bg-background pb-2">
       <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-3">
         <Button variant="outline" disabled={pending} onClick={back} className="min-h-11 gap-2"><ArrowLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />{t("supervisorEntry:back")}</Button>
         <p className="hidden text-sm font-semibold sm:block">{t("supervisorEntry:title")}</p>
-        <LanguageSwitcher />
+        <div className="[&_button]:min-h-11 [&_button]:min-w-11"><LanguageSwitcher compactOnMobile /></div>
       </div>
     </header>
-    <main className="mx-auto max-w-screen-2xl p-4 pb-16 md:p-6 [&_button]:min-h-11 [&_input]:min-h-11 [&_select]:min-h-11">
+    <main className={`mx-auto p-3 pb-8 sm:p-4 md:p-6 [&_button]:min-h-11 [&_input]:min-h-11 [&_select]:min-h-11 ${view === "form" ? "max-w-screen-xl" : "max-w-screen-2xl"}`}>
       <Can module="Vehicles" action="Create/Edit" fallback={<p role="alert">{t("supervisorEntry:denied")}</p>}>
         <Suspense fallback={loading}>
           {view === "complete" ? <SupervisorEntryReceipt /> : view === "release" ? <ReleasePage workspace="supervisor" onBusyChange={setEntryBusy} />
@@ -70,6 +72,12 @@ function SupervisorEntryReceipt() {
   const [pdfBusy, setPdfBusy] = useState(false);
   const detail = useQuery({ queryKey: [...queryKeys.vehicleEntries.detail(id),profile?.tenant_id], queryFn: () => getVehicleEntry(id!), enabled: !!id && !!profile?.tenant_id, staleTime: 0 });
   const visit = useQuery({ queryKey: ["vehicle_visit", "supervisor_receipt", profile?.tenant_id, id], queryFn: () => getVehicleVisitDetail(id!, { includeOperationalFile: false }), enabled: !!id && !!profile?.tenant_id, staleTime: 0 });
+  const photos = useQuery({
+    queryKey: ["vehicle_visit", "supervisor-file-photos", profile?.tenant_id, id],
+    queryFn: () => listVehicleEntryOperationalPhotos(profile!.tenant_id, [id!]),
+    enabled: Boolean(profile?.tenant_id && id && detail.data?.id === id),
+    staleTime: 5_000,
+  });
   if (detail.isLoading || visit.isLoading) return <p role="status">{t("supervisorEntry:loading")}</p>;
   if (detail.error || visit.error || !detail.data || !visit.data) return <div role="alert" className="space-y-3 text-destructive">
     <p>{t("supervisorEntry:failed")}</p><Button variant="outline" onClick={() => { void detail.refetch(); void visit.refetch(); }}>{t("supervisorEntry:retry")}</Button>
@@ -78,9 +86,10 @@ function SupervisorEntryReceipt() {
   const vehicle = { ...entry.vehicle, ...entry.vehicle_snapshot };
   const customer = { ...entry.customer, ...entry.customer_snapshot };
   const draft = entry.status === "Draft";
+  const centerTab = getVehicleCenterTab(visit.data);
   const location = visit.data.operationalStage === "delivered" ? "delivered" : visit.data.reviewReason ? "review"
     : visit.data.entry.vehicle_location === "داخل الورشة" ? "inside"
-      : visit.data.entry.vehicle_location === "مع العميل" && (visit.data.hasSignedTemporaryRelease||isVehicleVisitAwaitingArrival(visit.data.entry)) ? "withCustomer" : "review";
+      : visit.data.entry.vehicle_location === "مع العميل" && (centerTab === "with_customer" || isVehicleVisitAwaitingArrival(visit.data.entry)) ? "withCustomer" : "review";
   const base = `/supervisor/entry/${id}`;
 
   async function pdf(action: "preview" | "print" | "download") {
@@ -110,14 +119,17 @@ function SupervisorEntryReceipt() {
       <Card className="space-y-3 p-4">
         <p className="text-lg font-semibold"><bdi>{[vehicle.plate_letters, vehicle.plate_number].filter(Boolean).join(" ")}</bdi> · {[vehicle.brand || vehicle.make, vehicle.model, vehicle.year].filter(Boolean).join(" ")}</p>
         <p className="text-sm">{t("supervisorEntry:customer")}: {customer.name || "—"} · <bdi>{customer.phone || "—"}</bdi></p>
-        <p className="text-sm">{t("supervisorEntry:arrival")}: <bdi>{entry.arrival_date} {vehicleEntryArrivalTime(entry)}</bdi></p>
-        <p className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4" aria-hidden="true" />{t("supervisorEntry:location")}: <strong>{t(`supervisorEntry:${location}`)}</strong></p>
-        <p className="text-sm">{t("supervisorEntry:stage")}: <strong>{t(`vehicleVisit.${visit.data.operationalStage}`)}</strong></p>
+        <p className="text-sm">{t(draft ? "supervisorEntry:intakeTime" : "supervisorEntry:arrival")}: <bdi>{entry.arrival_date} {vehicleEntryArrivalTime(entry)}</bdi></p>
+        <p className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4" aria-hidden="true" />{t("supervisorEntry:location")}: <strong>{t(draft ? "supervisorEntry:intakeLocationPending" : `supervisorEntry:${location}`)}</strong></p>
+        <p className="text-sm">{t("supervisorEntry:stage")}: <strong>{t(draft ? "supervisorEntry:intakeDraft" : `vehicleVisit.${visit.data.operationalStage}`)}</strong></p>
       </Card>
       <Card className="space-y-3 p-4">
         <div className="grid gap-2 sm:grid-cols-2">
-          <Button variant="outline" className="min-h-11" asChild><Link to={`${base}/edit`}>{t("supervisorEntry:edit")}</Link></Button>
+          <Button variant={draft ? "default" : "outline"} className="min-h-11" asChild>
+            <Link to={`${base}/edit`}>{t(draft ? "supervisorEntry:resumeDraft" : "supervisorEntry:edit")}</Link>
+          </Button>
           <Button variant="outline" className="min-h-11" asChild><Link to={`${base}/technical-declaration`}>{t("supervisorEntry:technical")}</Link></Button>
+          <VehicleEntryInspectionAction entry={visit.data.entry} tab={centerTab} fromSupervisor />
           {!draft && !["delivered", "cancelled"].includes(visit.data.operationalStage) && <Button variant="outline" className="min-h-11 whitespace-normal sm:col-span-2" asChild><Link to={`${base}/inspection-release`}>{t("supervisorEntry:temporaryExit")}</Link></Button>}
         </div>
         <p className="text-sm text-muted-foreground">{t("supervisorEntry:exitHint")}</p>
@@ -128,6 +140,22 @@ function SupervisorEntryReceipt() {
         </div>
       </Card>
     </div>
+    <Card className="space-y-3 p-4" aria-labelledby="supervisor-file-photos-title">
+      <h2 id="supervisor-file-photos-title" className="font-semibold">{t("supervisorEntry:filePhotos")}</h2>
+      {photos.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("supervisorEntry:photosLoading")}</p>
+        : photos.isError ? <div role="alert" className="space-y-2 text-sm text-destructive">
+          <p>{t("supervisorEntry:photosFailed")}</p>
+          <Button variant="outline" onClick={() => void photos.refetch()}>{t("supervisorEntry:retry")}</Button>
+        </div> : photos.data.length ? <ul className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {photos.data.map(photo => <li key={photo.id} className="min-w-0 overflow-hidden rounded-md border">
+            {photo.url ? <a href={photo.url} target="_blank" rel="noopener noreferrer" className="block">
+              <img src={photo.url} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover" />
+              <span dir="auto" className="block break-all p-2 text-sm">{photo.name}</span>
+            </a> : <div className="space-y-1 p-2 text-sm"><p dir="auto" className="break-all">{photo.name}</p>
+              <p className="text-muted-foreground">{t("supervisorEntry:photoUnavailable")}</p></div>}
+          </li>)}
+        </ul> : <p className="text-sm text-muted-foreground">{t("supervisorEntry:photosEmpty")}</p>}
+    </Card>
     {!draft && <Messages entryId={entry.id} />}
   </div>;
 }

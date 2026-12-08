@@ -105,10 +105,11 @@ export default function VehicleDetail() {
     claimIds: (baseVehicle360?.claims || []).map((row) => row.id).filter(Boolean),
     entryIds: (baseVehicle360?.entries || []).map((row) => row.id).filter(Boolean),
   }), [baseVehicle360]);
+  const photoEntryIds = (baseVehicle360?.entries || []).filter(row => row.id && !row.deleted_at).map(row => row.id);
   const sectionQueryOptions = { staleTime: 60_000, gcTime: 600_000, refetchOnWindowFocus: false as const, refetchOnReconnect: false as const };
   const mediaQuery = useQuery({
     queryKey: [...queryKeys.vehicle360.detail(profile?.tenant_id, vehicle?.cloudId), "media"],
-    queryFn: () => fetchVehicle360Media(profile!.tenant_id, vehicle!.cloudId!, cloudRefs.workOrderIds, cloudRefs.claimIds),
+    queryFn: () => fetchVehicle360Media(profile!.tenant_id, vehicle!.cloudId!, cloudRefs.workOrderIds, cloudRefs.claimIds, photoEntryIds),
     enabled: Boolean(baseVehicle360 && profile?.tenant_id && vehicle?.cloudId && ["overview", "activity", "media360"].includes(activeTab)),
     ...sectionQueryOptions,
   });

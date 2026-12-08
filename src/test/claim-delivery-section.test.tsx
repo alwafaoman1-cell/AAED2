@@ -42,8 +42,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.language = "en";
   mocks.fetchOrder.mockResolvedValue({ id: "order-1", displayNumber: "WO-I-26/0057" });
-  mocks.save.mockResolvedValue({ error: null });
-  mocks.update.mockReturnValue({ eq: mocks.save });
+  mocks.save.mockResolvedValue({ data: { id: "claim-1" }, error: null });
+  mocks.update.mockReturnValue({ eq: vi.fn().mockReturnValue({ is: vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ maybeSingle: mocks.save }) }) }) });
 });
 afterEach(cleanup);
 
@@ -86,7 +86,7 @@ describe("claim delivery handover entry point", () => {
   });
 
   it("keeps the handover action disabled while saving, and saves draft fields without delivery status", async () => {
-    let completeSave!: (result: { error: null }) => void;
+    let completeSave!: (result: { data: { id: string }; error: null }) => void;
     mocks.save.mockReturnValue(new Promise((resolve) => { completeSave = resolve; }));
     const onSaved = vi.fn();
     render(<ClaimDeliverySection {...props} onSaved={onSaved} />);
@@ -100,11 +100,22 @@ describe("claim delivery handover entry point", () => {
       delivery_photos: initial.delivery_photos, satisfaction_photos: initial.satisfaction_photos, receiver_id_photo: initial.receiver_id_photo,
       receiver_name: initial.receiver_name, receiver_id_number: initial.receiver_id_number, delivery_notes: initial.delivery_notes,
     });
-    expect(mocks.save).toHaveBeenCalledWith("id", "claim-1");
-    await act(async () => { completeSave({ error: null }); });
+    expect(mocks.update.mock.results[0].value.eq).toHaveBeenCalledWith("id", "claim-1");
+    await act(async () => { completeSave({ data: { id: "claim-1" }, error: null }); });
     expect(action).toBeEnabled();
     expect(onSaved).toHaveBeenCalledOnce();
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("keeps the draft open and withholds success when the claimed update returns no visible row", async () => {
+    mocks.save.mockResolvedValueOnce({ data: null, error: null });
+    const onSaved = vi.fn();
+    render(<ClaimDeliverySection {...props} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("could not be confirmed")));
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Recipient name")).toHaveValue(initial.receiver_name);
   });
 
   it("blocks missing/deleted work orders and repeated launches while the order is loading", async () => {

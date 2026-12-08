@@ -1,20 +1,34 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Section } from "./VehicleEntryFields";
 import type { VehicleEntryEditor } from "@/hooks/useVehicleEntryEditor";
 import AiExtractButton from "@/components/ai/AiExtractButton";
-import {toast} from "sonner";
+import { FileSearch } from "lucide-react";
+import { toast } from "sonner";
+import { isDocumentWorkerEnabled } from "@/lib/documentExtraction/config";
 import "@/lib/i18n/vehicleIntakeWizard";
 
-export function VehicleEntryExtraction({editor}:{editor:VehicleEntryEditor}) {
-const {t}=useTranslation();
-const {form,patchCustomer,patchVehicle,patchInsurance,setPendingDocumentFileId,vehicleMakes}=editor;
-return <Section title={t("vehicleIntakeWizard.extraction")} desc={t("vehicleIntakeWizard.views.extractionHint")}>
+export function VehicleEntryExtraction({ editor, variant, onBusyChange }: {
+  editor: VehicleEntryEditor;
+  variant?: "supervisor";
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const titleId = useId();
+  const { form, patchCustomer, patchVehicle, patchInsurance, setPendingDocumentFileId, vehicleMakes, saving } = editor;
+  const supervisor = variant === "supervisor";
+  const workerReady = !supervisor || isDocumentWorkerEnabled();
+  const actions = (
         <AiExtractButton
           schema="insurance_claim"
           expectedDocumentType="auto"
           vehicleMakes={vehicleMakes.map((make) => make.name)}
-          label={t("vehicleIntakeWizard.views.extractionButton")}
-          hint={t("vehicleIntakeWizard.noAutoSave")}
+          label={t(supervisor ? "vehicleIntakeWizard.views.extractionFiles" : "vehicleIntakeWizard.views.extractionButton")}
+          hint={supervisor ? undefined : t("vehicleIntakeWizard.noAutoSave")}
+          sourceLayout={supervisor ? "camera-and-files" : "all"}
+          size={supervisor ? "lg" : "sm"}
+          disabled={supervisor && (!workerReady || saving)}
+          onBusyChange={onBusyChange}
           onExtracted={(data, document) => {
             if (document) {
               setPendingDocumentFileId(document.fileId);
@@ -59,6 +73,25 @@ return <Section title={t("vehicleIntakeWizard.extraction")} desc={t("vehicleInta
             else toast.info(t("vehicleIntakeWizard.views.extractionNoChanges"));
           }}
         />
-      </Section>;
+  );
+
+  if (supervisor) {
+    return (
+      <section aria-labelledby={titleId} className="space-y-3 rounded-lg border bg-card p-3 sm:p-4">
+        <h2 id={titleId} className="flex items-center gap-2 text-sm font-semibold">
+          <FileSearch aria-hidden="true" className="size-4 text-primary" />
+          {t("vehicleIntakeWizard.views.extractionTitle")}
+        </h2>
+        {actions}
+        {!workerReady && <p className="text-sm text-muted-foreground">{t("vehicleIntakeWizard.views.extractionUnavailable")}</p>}
+      </section>
+    );
+  }
+
+  return (
+    <Section title={t("vehicleIntakeWizard.extraction")} desc={t("vehicleIntakeWizard.views.extractionHint")}>
+      {actions}
+    </Section>
+  );
 }
 

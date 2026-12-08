@@ -7,6 +7,7 @@ import {workshopDateTime} from "@/lib/workshopDateTime";
 import {hasConfirmedVehicleEntryWorkOrderLink} from "@/lib/vehicleEntryWorkOrderLink";
 import {isVehicleVisitAwaitingArrival} from "@/lib/vehicleVisitIntake";
 import { hasVehicleVisitManagerPresenceAttestation } from "@/lib/vehicleVisitManagerProjection";
+import { getArchivedCancelledClaimReturnEntryId } from "@/lib/vehicleCancelledClaimReturn";
 
 export const VISIT_STAGES = ["arrived", "approved", "in_progress", "ready", "delivered", "cancelled", "needs_review"] as const;
 export type VisitStage = typeof VISIT_STAGES[number];
@@ -24,6 +25,7 @@ export interface VehicleVisitWorkflow {
   changed_at: string;
   changed_by: string | null;
   manager_adjustment?: Record<string, unknown> | null;
+  cancelled_claim_return_entry_id?: string | null;
   /** Read-only operational dates projected by the center RPC; signed intake fields stay original. */
   effective_stage_dates?: Partial<Record<Exclude<PersistedVisitStage, "cancelled">, string | null>>;
 }
@@ -57,10 +59,24 @@ export interface VehicleVisitItem {
 }
 
 export const VEHICLE_CENTER_TABS = ["in_workshop", "awaiting_arrival", "with_customer", "delivered", "cancelled", "needs_review"] as const;
+export const VEHICLE_CENTER_RECENT_PAGE_SIZE = 10;
 export type VehicleCenterTab = typeof VEHICLE_CENTER_TABS[number];
+export type VehicleCenterReadScope = VehicleCenterTab | "active" | "all" | "overdue";
+
+function centerTabsInScope(scope: VehicleCenterReadScope): readonly VehicleCenterTab[] {
+  if (scope === "all") return VEHICLE_CENTER_TABS;
+  if (scope === "active") return VEHICLE_CENTER_TABS.filter((tab) => tab !== "delivered" && tab !== "cancelled");
+  if (scope === "overdue") return ["in_workshop", "with_customer"];
+  if (!VEHICLE_CENTER_TABS.includes(scope)) throw new Error("VEHICLE_CENTER_INVALID_TAB");
+  return [scope];
+}
+
 export interface VehicleCenterFilters {
   channel?: "all" | "cash" | "insurance";
   search?: string;
+  supervisorSearch?: string;
+  plateDigits?: string;
+  plateLetters?: string;
   status?: string;
   from?: string;
   to?: string;
@@ -70,7 +86,7 @@ export interface VehicleCenterFilters {
   stage?: VisitStage | "all";
 }
 export interface VehicleCenterPageRequest {
-  tab: VehicleCenterTab;
+  tab: VehicleCenterReadScope;
   page?: number;
   pageSize?: number;
   filters?: VehicleCenterFilters;
@@ -106,16 +122,18 @@ export function getVehicleCenterTab(visit: VehicleVisitItem): VehicleCenterTab {
 export async function listVehicleVisitCenterPage(request: VehicleCenterPageRequest): Promise<VehicleCenterPage> {
   const tenantId = await getCurrentTenantId();
   if (!tenantId) throw new Error("TENANT_NOT_FOUND");
-  if (!VEHICLE_CENTER_TABS.includes(request.tab)) throw new Error("VEHICLE_CENTER_INVALID_TAB");
+  const tabsInScope = centerTabsInScope(request.tab);
   if (request.filters?.channel && !["all", "cash", "insurance"].includes(request.filters.channel)) throw new Error("VEHICLE_CENTER_INVALID_REQUEST");
   const page = Math.max(1, Math.trunc(request.page || 1));
-  const pageSize = Math.max(1, Math.min(100, Math.trunc(request.pageSize || 30)));
+  const maxPageSize = request.tab === "active" ? VEHICLE_CENTER_RECENT_PAGE_SIZE : 100;
+  const pageSize = Math.max(1, Math.min(maxPageSize, Math.trunc(request.pageSize || 30)));
   const { data, error } = await supabase.rpc("vehicle_visit_center_page_v3" as any, {
     p_tenant_id: tenantId, p_tab: request.tab, p_page: page, p_page_size: pageSize,
     p_filters: request.filters || {},
   } as any);
   if (error) throw error;
   const result = data as any;
+  const needsRecordedEntry = request.tab === "active" || request.tab === "overdue";
   if (!result || !Array.isArray(result.items) || !Number.isSafeInteger(result.total) || result.total < 0
     || result.page !== page || result.pageSize !== pageSize || result.items.length > pageSize
     || !result.tabs || !result.stages || !Array.isArray(result.technicians)
@@ -136,14 +154,18 @@ export async function listVehicleVisitCenterPage(request: VehicleCenterPageReque
       visit.operationalStage = "needs_review";
       visit.reviewReason ||= "duplicate_open_visit";
     }
-    if (visit.stage !== raw.stage || visit.operationalStage !== raw.operationalStage || visit.reviewReason !== raw.reviewReason
-      || getVehicleCenterTab(visit) !== request.tab) throw new Error("VEHICLE_CENTER_PROJECTION_MISMATCH");
+    if ((needsRecordedEntry && entry._claimOnly)
+      || (request.tab === "overdue" && (entry.status === "Draft" || visit.hasFinalHandover))
+      || visit.stage !== raw.stage || visit.operationalStage !== raw.operationalStage || visit.reviewReason !== raw.reviewReason
+      || !tabsInScope.includes(getVehicleCenterTab(visit))) throw new Error("VEHICLE_CENTER_PROJECTION_MISMATCH");
     return visit;
   });
   for (const count of [...VEHICLE_CENTER_TABS.map((key) => result.tabs[key]), ...VISIT_STAGES.map((key) => result.stages[key]), result.entryCount, result.claimOnlyCount]) {
     if (!Number.isSafeInteger(count) || count < 0) throw new Error("VEHICLE_CENTER_INVALID_RESPONSE");
   }
-  if (result.tabs[request.tab] !== result.total || result.entryCount + result.claimOnlyCount !== result.total
+  const totalInScope = tabsInScope.reduce((total, tab) => total + result.tabs[tab], 0);
+  if (totalInScope !== result.total || result.entryCount + result.claimOnlyCount !== result.total
+    || (needsRecordedEntry && result.claimOnlyCount !== 0)
     || items.length > result.total || result.technicians.some((value: unknown) => typeof value !== "string")) {
     throw new Error("VEHICLE_CENTER_INVALID_RESPONSE");
   }
@@ -229,7 +251,8 @@ export function resolveVehicleVisit(entry: any, workflow: VehicleVisitWorkflow |
   if (workflow?.stage === "delivered" && !hasFinalHandover) reviewReason ||= "delivery_without_signed_handover";
   if (getVehicleEntryPresence(entry) === "with_customer" && !hasFinalHandover && !hasSignedTemporaryRelease
     && !hasVehicleVisitManagerPresenceAttestation(entry, workflow, "with_customer", hasFinalHandover)
-    && !claim?.cancelled_handover_signed_at && !isVehicleVisitAwaitingArrival(entry)) reviewReason ||= "exit_without_signed_release";
+    && !getArchivedCancelledClaimReturnEntryId(entry, workflow) && !claim?.cancelled_handover_signed_at
+    && !isVehicleVisitAwaitingArrival(entry)) reviewReason ||= "exit_without_signed_release";
   // A legacy entry with no persisted workflow is a read-only projection. Never
   // rewrite or advance its history simply because the dashboard was opened.
   let stage: PersistedVisitStage = workflow?.stage || "arrived";
@@ -345,10 +368,12 @@ export function getVehicleVisitNextBlocker(
   const claim = entry.claim || entry.converted_claim;
   const order = entry.work_order || entry.converted_work_order;
   const billingKind = getVehicleVisitBillingKind(entry);
-  return next === "approved" && !hasRole("admin", "manager", "insurance") ? "approvalPermissionRequired"
+  const canApproveStage = hasRole("admin", "manager", "insurance");
+  const supervisorInsuranceApproval = !canApproveStage && hasRole("supervisor") && billingKind === "insurance" && Boolean(claim?.id);
+  return next === "approved" && !canApproveStage && !supervisorInsuranceApproval ? "approvalPermissionRequired"
     : next === "in_progress" && !hasRole("admin", "manager", "supervisor", "technician") ? "workPermissionRequired"
     : (next === "ready" || next === "delivered") && !hasRole("admin", "manager", "supervisor") ? "completionPermissionRequired"
-    : requirementsEnabled && next === "approved" && billingKind === "insurance" && !["approved", "paid"].includes(claim?.status) ? "claimApprovalRequired"
+    : (requirementsEnabled || supervisorInsuranceApproval) && next === "approved" && billingKind === "insurance" && !["approved", "paid"].includes(claim?.status) ? "claimApprovalRequired"
     : next === "approved" && billingKind === "cash" && !order ? "cashWorkOrderRequired"
     : next === "in_progress" && !order ? "workOrderRequired"
     : requirementsEnabled && next === "in_progress" && billingKind === "insurance" && !["approved", "paid"].includes(claim?.status) ? "claimApprovalRequired"
@@ -452,7 +477,7 @@ export async function listVehicleVisitCenter(): Promise<VehicleVisitItem[]> {
   const releases: Array<{ vehicle_entry_id: string }> = [];
   for (const ids of chunk(entries.map((entry) => entry.id))) {
     const [workflowsResult, handoversResult, releasesResult] = await Promise.all([
-      supabase.from("vehicle_visit_workflows" as any).select("entry_id,tenant_id,vehicle_id,stage,revision,review_reason,changed_at,changed_by,manager_adjustment")
+      supabase.from("vehicle_visit_workflows" as any).select("*")
         .eq("tenant_id", tenantId).in("entry_id", ids),
       supabase.from("vehicle_handover_records" as any).select("vehicle_entry_id,work_order_id")
         .eq("tenant_id", tenantId).eq("status", "finalized").in("vehicle_entry_id", ids),
@@ -649,11 +674,22 @@ export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: 
     const claimId = source === "claim" ? id : inferredOrder?.claim_id;
     if (!claimId) return null;
     const claimResult = await supabase.from("insurance_claims" as any)
-      .select("id,status,vehicle_id,vehicle_presence_status,workshop_arrival_date,created_at,approved_at,insurance_approved_at,work_started_at,work_completed_at,repair_stage,delivered_at,vehicle_delivered_at")
+      .select("id,status,vehicle_id,vehicle_entry_id,vehicle_presence_status,workshop_arrival_date,created_at,approved_at,insurance_approved_at,work_started_at,work_completed_at,repair_stage,delivered_at,vehicle_delivered_at")
       .eq("tenant_id", tenantId).eq("id", claimId).is("deleted_at", null).maybeSingle();
     if (claimResult.error) throw claimResult.error;
     const claim = claimResult.data as any;
     if (!claim) return null;
+    if (claim.vehicle_entry_id) {
+      // Show the exact reverse reference for review instead of inventing an
+      // unlinked claim. Sending and stage actions still require confirmed links.
+      const visit = await supabase.from("vehicle_entries" as any).select("id,entry_number,vehicle_id")
+        .eq("tenant_id", tenantId).eq("id", claim.vehicle_entry_id).is("deleted_at", null).maybeSingle();
+      if (visit.error) throw visit.error;
+      const match = visit.data as unknown as { id: string; entry_number: string; vehicle_id: string } | null;
+      const exact = match && match.vehicle_id && match.vehicle_id === claim.vehicle_id ? match : null;
+      return { entryId: exact?.id || null, number: exact?.entry_number || null,
+        stage: "needs_review", presence: "needs_review", reviewReason: "claim_link_conflict" };
+    }
     const ordersResult = await supabase.from("job_orders" as any)
       .select("id,status,work_order_type,claim_id,vehicle_id,vehicle_presence_status,vehicle_delivered_at,work_started_at,work_completed_at")
       .eq("tenant_id", tenantId).eq("claim_id", claimId).is("deleted_at", null).limit(3);
@@ -668,9 +704,9 @@ export async function getLinkedVehicleVisit(source: "claim" | "work_order", id: 
   }
   const [entryResult, workflowResult, handoverResult, releaseResult] = await Promise.all([
     supabase.from("vehicle_entries" as any).select(
-      "id,entry_number,arrival_date,arrival_time,vehicle_id,vehicle_location,vehicle_condition,status,insurance_company_id,insurance_snapshot,insurance_claim_id,converted_claim_id,work_order_id,converted_work_order_id,claim:insurance_claims!vehicle_entries_insurance_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),converted_claim:insurance_claims!vehicle_entries_converted_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),work_order:job_orders!vehicle_entries_work_order_id_fkey(id,vehicle_id,status,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at),converted_work_order:job_orders!vehicle_entries_converted_work_order_id_fkey(id,vehicle_id,status,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at)"
+      "id,tenant_id,entry_number,arrival_date,arrival_time,vehicle_id,vehicle_location,vehicle_condition,status,insurance_company_id,insurance_snapshot,insurance_claim_id,converted_claim_id,work_order_id,converted_work_order_id,claim:insurance_claims!vehicle_entries_insurance_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),converted_claim:insurance_claims!vehicle_entries_converted_claim_id_fkey(id,vehicle_id,status,repair_stage,approved_at,insurance_approved_at,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at,delivered_at,cancelled_handover_signed_at),work_order:job_orders!vehicle_entries_work_order_id_fkey(id,vehicle_id,status,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at),converted_work_order:job_orders!vehicle_entries_converted_work_order_id_fkey(id,vehicle_id,status,work_order_type,claim_id,work_started_at,work_completed_at,vehicle_presence_status,vehicle_delivered_at)"
     ).eq("tenant_id", tenantId).eq("id", entryId).is("deleted_at", null).maybeSingle(),
-    supabase.from("vehicle_visit_workflows" as any).select("entry_id,tenant_id,vehicle_id,stage,revision,review_reason,changed_at,changed_by,manager_adjustment")
+    supabase.from("vehicle_visit_workflows" as any).select("*")
       .eq("tenant_id", tenantId).eq("entry_id", entryId).maybeSingle(),
     supabase.from("vehicle_handover_records" as any).select("work_order_id")
       .eq("tenant_id", tenantId).eq("vehicle_entry_id", entryId).eq("status", "finalized").limit(2),

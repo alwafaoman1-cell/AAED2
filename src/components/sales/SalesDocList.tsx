@@ -150,7 +150,7 @@ export default function SalesDocList({ type, title, newRoute, detailRoute }: Pro
       const text = await file.text();
       const parsed = JSON.parse(text);
       const arr: any[] = Array.isArray(parsed) ? parsed : [parsed];
-      const nextNumber = type === "invoice" ? "" : await fetchNextNonInvoiceNumber(tenantId, type);
+      const nextNumber = type === "invoice" || type === "quote" ? "" : await fetchNextNonInvoiceNumber(tenantId, type);
       const sequence = nextNumber.match(/^(.*-)(\d+)$/);
       for (const raw of arr) {
         const base = makeEmptyDoc(type);
@@ -173,7 +173,7 @@ export default function SalesDocList({ type, title, newRoute, detailRoute }: Pro
           items,
           ...totals,
           balanceDue: totals.total,
-        });
+        }, { allocateQuoteNumber: type === "quote" });
         added++;
       }
       void queryClient.invalidateQueries({ queryKey: ["sales_documents", tenantId] });

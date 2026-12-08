@@ -30,7 +30,6 @@ import { findPrimaryClaimWorkOrder } from "@/lib/claimWorkOrderGuard";
 import { toast } from "sonner";
 import {
   useCustomers,
-  useVehiclesByCustomer,
   useCreateClaim,
   useUpdateClaim,
   useClaim,
@@ -73,6 +72,7 @@ import { readWorkflowRequirementPolicy } from "@/lib/workflowRequirements";
 import WorkflowRequirementsBanner from "@/components/WorkflowRequirementsBanner";
 import { findOrCreateInsuranceCompany, useInsuranceCompany } from "@/hooks/useInsuranceCompanies";
 import { useCreateInsuranceInvoice } from "@/hooks/useInsuranceInvoices";
+import { insuranceInvoiceError, readActiveClaimInsuranceInvoice, readInsuranceBillingEvidence } from "@/lib/insuranceInvoiceEligibility";
 import CancelClaimDialog from "@/components/insurance/CancelClaimDialog";
 import VehicleMakeModelPicker from "@/components/insurance/VehicleMakeModelPicker";
 import UplItemsEditor from "@/components/insurance/UplItemsEditor";
@@ -97,12 +97,15 @@ import { queryKeys } from "@/lib/queryKeys";
 import { resolveClaimVehicleForWorkOrder } from "@/lib/claimVehicleResolver";
 import { parseFullPlate } from "@/lib/plateUtils";
 import { splitVatInclusiveAmount } from "@/lib/workOrderCosting";
+import { OMAN_VAT_RATE } from "@/lib/money";
 import ElectronicSignaturePad from "@/components/ElectronicSignaturePad";
 import { parseMoneyInput } from "@/lib/formatters/numberFormat";
 import { displayCustomerCode } from "@/lib/customerCode";
 import { upsertUnifiedOperationalState } from "@/lib/claimWorkOrderUnified";
 import { markClean, markDirty } from "@/lib/unsavedWork";
-import { ensureVehicleEntryForClaim, getVehicleEntryByClaimId } from "@/lib/vehicleEntryService";
+import { ensureVehicleEntryForClaim, getVehicleEntryByClaimId, type VehicleEntryDeliveryType } from "@/lib/vehicleEntryService";
+import type { VehicleRunningStatus } from "@/lib/vehicleRunningStatus";
+import { VehicleRunningStatusField } from "@/components/vehicle-entry/VehicleRunningStatusField";
 import { VehicleVisitBadge } from "@/components/vehicles/VehicleVisitBadge";
 import { buildCancelledClaimVehicleHandoverHtml } from "@/lib/cancelledClaimVehicleHandover";
 import { cancelLatestFinalizedVehicleHandover } from "@/lib/vehicleDeliveryReceipt";
@@ -110,7 +113,7 @@ import ReopenClaimDialog from "@/components/insurance/ReopenClaimDialog";
 import { buildReopenCancelledClaimPatch, type ReopenClaimTargetStatus } from "@/lib/claimReopen";
 import { buildClaimCopyReference } from "@/lib/claimCopyReference";
 import ClaimEstimateStatusBadge from "@/components/insurance/ClaimEstimateStatusBadge";
-import { markClaimEstimateSent, readClaimEstimateLifecycle } from "@/lib/claimEstimateLifecycle";
+import { getClaimEstimateNumberState, markClaimEstimateSent, readClaimEstimateLifecycle } from "@/lib/claimEstimateLifecycle";
 
 
 const DEFAULT_ESTIMATE_TERMS = [
@@ -130,10 +133,6 @@ type ClaimEstimationType = "auto" | "lump_sum" | "upl";
 
 function normalizeClaimEstimationType(value: unknown): ClaimEstimationType {
   return value === "upl" || value === "lump_sum" || value === "auto" ? value : "auto";
-}
-
-function formatClaimEstimateNumber(year: number, sequence: number): string {
-  return `ALW-${String(year).slice(-2)}-${String(sequence).padStart(5, "0")}`;
 }
 
 const docTypeLabels: Record<string, string> = {
@@ -273,13 +272,26 @@ export default function InsuranceClaimDetail() {
   const [cancelledHandoverAcknowledged, setCancelledHandoverAcknowledged] = useState(false);
   const [savingCancelledHandover, setSavingCancelledHandover] = useState(false);
   const [registeringVehicleEntry, setRegisteringVehicleEntry] = useState(false);
+  const arrivalSubmission = useRef(false);
   const [confirmArrivalOpen, setConfirmArrivalOpen] = useState(false);
   const [confirmedActualArrival, setConfirmedActualArrival] = useState(false);
+  const [arrivalForm, setArrivalForm] = useState<{
+    claimId?: string;
+    runningStatus: VehicleRunningStatus;
+    deliveredByName: string;
+    deliveryType?: VehicleEntryDeliveryType;
+  }>({ runningStatus: "unknown", deliveredByName: "" });
+  const canConfirmArrival = !!id && arrivalForm.claimId === id && confirmedActualArrival
+    && (!arrivalForm.deliveredByName.trim() || !!arrivalForm.deliveryType)
+    && (!requirementsEnabled || (arrivalForm.runningStatus !== "unknown" && !!arrivalForm.deliveredByName.trim()));
   const [showUndoDeliveryDialog, setShowUndoDeliveryDialog] = useState(false);
   const [undoDeliveryReason, setUndoDeliveryReason] = useState("");
   const [undoingDelivery, setUndoingDelivery] = useState(false);
   const [showApproveDialog, setShowApproveDialog] = useState(false);
   const [showTaxInvoice, setShowTaxInvoice] = useState(false);
+  const issueInsuranceInvoice = useCreateInsuranceInvoice();
+  const invoiceSubmission = useRef(false);
+  const [issuingInvoice, setIssuingInvoice] = useState(false);
   const [taxInvoiceHtml, setTaxInvoiceHtml] = useState<string>("");
   const [taxInvoiceNumber, setTaxInvoiceNumber] = useState<string>("");
   const [showSendEmail, setShowSendEmail] = useState(false);
@@ -326,7 +338,20 @@ export default function InsuranceClaimDetail() {
   const [showEstimateTerms, setShowEstimateTerms] = useState(false);
 
   const { data: customers } = useCustomers();
-  const { data: vehicles } = useVehiclesByCustomer(customerId || null);
+  const claimVehicleId = existing?.vehicle_id;
+  const claimTenantId = existing?.tenant_id;
+  const { data: linkedVehicle } = useQuery({
+    queryKey: [...queryKeys.vehicles.detail(claimVehicleId), claimTenantId],
+    enabled: Boolean(claimTenantId && isUuid(claimVehicleId)),
+    queryFn: async () => {
+      if (!claimTenantId || !isUuid(claimVehicleId)) return null;
+      const { data, error } = await supabase.from("vehicles")
+        .select("id,brand,model,plate_number,plate_letters,plate_country,year,color,vin,vin_number,vehicle_cover_image_url,vehicle_thumbnail_url")
+        .eq("tenant_id", claimTenantId).eq("id", claimVehicleId).is("deleted_at", null).maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
   const { data: insuranceCo } = useInsuranceCompany(companyId || undefined);
   const queryClient = useQueryClient();
   const claimEstimateLifecycle = useMemo(
@@ -382,7 +407,7 @@ export default function InsuranceClaimDetail() {
     const lpoDateMatch = rawNotes.match(/\[LPO_DATE:([^\]]+)\]/);
     const lpoAmountMatch = rawNotes.match(/\[LPO_AMOUNT:([^\]]+)\]/);
     const lpoNoteMatch = rawNotes.match(/\[LPO_NOTE:([^\]]+)\]/);
-    setLpoNumber(lpoMatch ? lpoMatch[1].trim() : "");
+    setLpoNumber(lpoMatch ? lpoMatch[1].trim() : String((existing as any)?.lpo_number || ""));
     setLpoDate(lpoDateMatch ? lpoDateMatch[1].trim() : "");
     setLpoAmount(lpoAmountMatch ? lpoAmountMatch[1].trim() : "");
     setLpoNote(lpoNoteMatch ? lpoNoteMatch[1].trim() : "");
@@ -411,15 +436,15 @@ export default function InsuranceClaimDetail() {
   }, [claimMedia, claimMediaLoading, isNew]);
 
   const customer = customers?.find((c) => c.id === customerId);
-  const vehicle = vehicles?.find((v) => v.id === vehicleId);
-  const claimVehicleSnapshot = (existing as any)?.vehicle;
+  // The claim's financial customer can differ from the registered vehicle owner.
+  const vehicle = linkedVehicle === undefined ? existing?.vehicle : linkedVehicle;
   const claimCopyReference = useMemo(() => buildClaimCopyReference({
     claimNumber,
-    vehicleMake: vehicle?.brand || claimVehicleSnapshot?.brand || vehicleMake,
-    vehicleModel: vehicle?.model || claimVehicleSnapshot?.model || vehicleModel,
-    plateNumber: vehicle?.plate_number || claimVehicleSnapshot?.plate_number || vehiclePlate,
-    plateLetters: (vehicle as any)?.plate_letters || claimVehicleSnapshot?.plate_letters,
-  }), [claimNumber, claimVehicleSnapshot, vehicle, vehicleMake, vehicleModel, vehiclePlate]);
+    vehicleMake: vehicle?.brand || vehicleMake,
+    vehicleModel: vehicle?.model || vehicleModel,
+    plateNumber: vehicle?.plate_number || vehiclePlate,
+    plateLetters: vehicle?.plate_letters,
+  }), [claimNumber, vehicle, vehicleMake, vehicleModel, vehiclePlate]);
 
   const copyClaimReference = async () => {
     if (!claimCopyReference) return;
@@ -436,36 +461,6 @@ export default function InsuranceClaimDetail() {
     if (customer && !ownerName) setOwnerName(customer.name);
     if (customer?.phone && !ownerPhone) setOwnerPhone(customer.phone);
   }, [customer]); // eslint-disable-line
-
-  // ── Defensive ownership check ──
-  // If the selected vehicle no longer belongs to the selected customer
-  // (e.g. owner switched), drop the vehicle id and warn the user.
-  const ownershipMismatch = useMemo(() => {
-    if (!vehicleId || !customerId) return false;
-    if (!vehicles) return false; // still loading — don't flag yet
-    return !vehicles.some((v) => v.id === vehicleId);
-  }, [vehicleId, customerId, vehicles]);
-
-  useEffect(() => {
-    if (ownershipMismatch) {
-      setVehicleId("");
-      toast.error("السيارة المختارة لا تنتمي للمالك الحالي — تم إلغاء الاختيار");
-    }
-  }, [ownershipMismatch]);
-
-  /** Guarded vehicle setter — refuses any vehicle not in the customer's list. */
-  const handleVehicleSelect = (vid: string) => {
-    if (!customerId) {
-      toast.error("اختر مالك السيارة أولاً");
-      return;
-    }
-    const valid = vehicles?.some((v) => v.id === vid);
-    if (!valid) {
-      toast.error("هذه السيارة غير مسجلة باسم المالك المحدد");
-      return;
-    }
-    setVehicleId(vid);
-  };
 
   // ── Upload helpers ──
   // Files are scoped to claims/{claim_id}/{category}/ so storage RLS can verify
@@ -791,36 +786,34 @@ export default function InsuranceClaimDetail() {
     }
   }, [estimationType, uplItems.length]);
 
-  const { data: computedClaimEstimateNumber } = useQuery({
-    queryKey: queryKeys.claimEstimateNumber((existing as any)?.tenant_id, id),
-    enabled: !!id && !isNew && !!(existing as any)?.tenant_id,
-    queryFn: async () => {
-      const tenantId = String((existing as any).tenant_id);
-      const targetDateRaw = (existing as any).estimate_date || (existing as any).created_at || new Date().toISOString();
-      const targetYear = new Date(targetDateRaw).getFullYear();
-      const { data, error } = await supabase
-        .from("insurance_claims")
-        .select("id,created_at,estimate_date,estimated_amount,estimated_cost")
-        .eq("tenant_id", tenantId)
-        .order("created_at", { ascending: true });
-      if (error) throw error;
-      const rows = ((data || []) as any[])
-        .filter((row) => {
-          const rowDate = row.estimate_date || row.created_at;
-          const rowYear = rowDate ? new Date(rowDate).getFullYear() : targetYear;
-          const amount = Number(row.estimated_cost ?? row.estimated_amount ?? 0);
-          return rowYear === targetYear && (amount > 0 || row.id === id);
-        })
-        .sort((a, b) => {
-          const da = String(a.estimate_date || a.created_at || "");
-          const db = String(b.estimate_date || b.created_at || "");
-          return da.localeCompare(db) || String(a.id).localeCompare(String(b.id));
-        });
-      const index = Math.max(0, rows.findIndex((row) => row.id === id));
-      return formatClaimEstimateNumber(targetYear, index + 1);
-    },
+  const claimEstimateNumberKey = queryKeys.claimEstimateNumber(existing?.tenant_id, id);
+  const { data: claimEstimateNumberState } = useQuery({
+    queryKey: claimEstimateNumberKey,
+    enabled: !!id && !isNew && !!existing?.tenant_id && !!claimEstimateLifecycle.estimateNumber,
+    queryFn: () => getClaimEstimateNumberState(id!),
   });
-  const claimEstimateNumber = (existing as any)?.claim_estimate_number || computedClaimEstimateNumber;
+  const claimEstimateNumber = claimEstimateNumberState?.number || claimEstimateLifecycle.estimateNumber;
+
+  async function prepareClaimEstimateNumber() {
+    if (!id || isNew) throw new Error(workspaceText("احفظ المطالبة أولاً", "Save the claim first"));
+    const reserved = await getClaimEstimateNumberState(id, true);
+    await queryClient.cancelQueries({ queryKey: claimEstimateNumberKey, exact: true });
+    queryClient.setQueryData(claimEstimateNumberKey, reserved);
+    if (reserved.historical_conflict) {
+      throw new Error(workspaceText("رقم التقدير التاريخي مكرر. الوثيقة المحفوظة متاحة في المستندات للمراجعة.", "This historical estimate number is shared by multiple claims. Open the preserved document from Documents to review it."));
+    }
+    if (!reserved.number) throw new Error(workspaceText("تعذر حجز رقم التقدير", "Could not reserve the estimate number"));
+    return reserved.number;
+  }
+
+  async function openClaimEstimatePreview() {
+    try {
+      await prepareClaimEstimateNumber();
+      setShowPdf(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : workspaceText("تعذر فتح تقدير الإصلاح", "Could not open the repair estimate"));
+    }
+  }
 
   // ── Save ──
   const buildPayload = async () => {
@@ -877,6 +870,7 @@ export default function InsuranceClaimDetail() {
     claimId?: string | null;
     tenantId?: string | null;
     workOrderId?: string | null;
+    vehicleId?: string | null;
     patch?: Record<string, any>;
   } = {}) => {
     const tenantId = params.tenantId || (existing as any)?.tenant_id;
@@ -892,7 +886,7 @@ export default function InsuranceClaimDetail() {
       tenantId: String(tenantId),
       claimId,
       workOrderId,
-      vehicleId: vehicleId && isUuid(vehicleId) ? vehicleId : null,
+      vehicleId: params.vehicleId === undefined ? (isUuid(vehicleId) ? vehicleId : null) : params.vehicleId,
       customerId: customerId && isUuid(customerId) ? customerId : null,
       changedFrom: "claim",
       changedBy: auth.user?.id || null,
@@ -908,17 +902,29 @@ export default function InsuranceClaimDetail() {
     });
   };
 
+  const openClaimArrival = () => {
+    setArrivalForm({ claimId: id, runningStatus: "unknown", deliveredByName: "" });
+    setConfirmedActualArrival(false);
+    setConfirmArrivalOpen(true);
+  };
+
   const handleRegisterVehicleEntry = async () => {
-    if (!id || isNew || !existing) return;
+    if (!id || isNew || !existing || !canConfirmArrival || arrivalSubmission.current) return;
     if (!vehicleId && !vehiclePlate.trim()) {
-      toast.error("يجب ربط مركبة أو إدخال رقم اللوحة قبل تسجيل الدخول");
+      toast.error(workspaceText("يجب ربط مركبة أو إدخال رقم اللوحة قبل تسجيل الدخول", "Link a vehicle or enter its plate before recording arrival."));
       return;
     }
+    arrivalSubmission.current = true;
     setRegisteringVehicleEntry(true);
     try {
       const { data: auth } = await supabase.auth.getUser();
       const result = await ensureVehicleEntryForClaim({
         claimId: id,
+        arrival: {
+          runningStatus: arrivalForm.runningStatus,
+          deliveredByName: arrivalForm.deliveredByName,
+          deliveryType: arrivalForm.deliveryType,
+        },
         customerId: customerId || null,
         vehicleId: vehicleId || null,
         insuranceCompanyId: companyId || null,
@@ -949,7 +955,8 @@ export default function InsuranceClaimDetail() {
 
       if (!result.created) {
         await queryClient.invalidateQueries({ queryKey: queryKeys.vehicleEntries.all });
-        toast.info(`المركبة مسجلة مسبقًا برقم ${result.entry.entry_number}؛ لم نُغيّر تاريخ الدخول أو موقعها`);
+        setConfirmArrivalOpen(false);
+        toast.info(workspaceText(`المركبة مسجلة مسبقًا برقم ${result.entry.entry_number}`, `The vehicle already has an intake record: ${result.entry.entry_number}`));
         navigate(`/vehicle-entry/${result.entry.id}`);
         return;
       }
@@ -991,12 +998,12 @@ export default function InsuranceClaimDetail() {
           ? queryClient.invalidateQueries({ queryKey: queryKeys.jobOrders.detail(linkedWorkOrderId) })
           : Promise.resolve(),
       ]);
-      toast.success(result.created
-        ? `تم تسجيل دخول المركبة برقم ${result.entry.entry_number}`
-        : `المركبة مسجلة مسبقًا برقم ${result.entry.entry_number}`);
+      setConfirmArrivalOpen(false);
+      toast.success(workspaceText(`تم تسجيل دخول المركبة برقم ${result.entry.entry_number}`, `Vehicle arrival recorded: ${result.entry.entry_number}`));
     } catch (error: any) {
-      toast.error(error?.message || "تعذر تسجيل دخول المركبة");
+      toast.error(error?.message || workspaceText("تعذر تسجيل دخول المركبة", "Could not record the vehicle's arrival."));
     } finally {
+      arrivalSubmission.current = false;
       setRegisteringVehicleEntry(false);
     }
   };
@@ -1071,7 +1078,7 @@ export default function InsuranceClaimDetail() {
       return;
     }
     try {
-      if (vehicleId && isUuid(vehicleId)) {
+      if (isNew && vehicleId && isUuid(vehicleId)) {
         await repairVehicleCustomerIfPreviousCustomerMissing(vehicleId, cId, tenant as string);
       }
     } catch (e: any) {
@@ -1132,10 +1139,9 @@ export default function InsuranceClaimDetail() {
       });
     } else {
       try {
-        // Physical custody and repair dates are owned by the vehicle visit
-        // workflow. Saving unrelated claim details must never write stale dates
-        // back over a more recent arrival, release, or delivery.
-        const { workshop_arrival_date: _arrival, work_started_at: _started, ...claimDetails } = payload;
+        // The visit workflow owns custody dates and the verified link workflow owns vehicle identity.
+        // Omit both from detail saves so stale form values cannot overwrite either.
+        const { workshop_arrival_date: _arrival, work_started_at: _started, vehicle_id: _vehicle, ...claimDetails } = payload;
         const verified = await updateClaim.mutateAsync({
           id: id!,
           updates: claimDetails,
@@ -1166,11 +1172,12 @@ export default function InsuranceClaimDetail() {
           claimId: id,
           tenantId: (payload as any).tenant_id,
           workOrderId: (verifiedClaim as any)?.job_order_id || linkedWorkOrderId || null,
+          vehicleId: verifiedClaim.vehicle_id,
         }).catch((error) => console.warn("[claim operational sync] skipped", error));
         await writeClaimAudit("claim_details_saved", {
           estimate_date: claimDetails.estimate_date || null,
         });
-        return true;
+        return verifiedClaim;
       } catch (e: any) {
         toast.error(e?.message || "فشل حفظ المطالبة");
         return false;
@@ -1256,7 +1263,7 @@ export default function InsuranceClaimDetail() {
       return;
     }
     updateStatus.mutate(
-      { id, status: "approved", approved_amount: parseMoneyInput(approvedAmount) },
+      { id, status: "approved", approved_amount: parseMoneyInput(approvedAmount), expected_status: "pending" },
       {
         onSuccess: async (verified: any) => {
           setShowApproveDialog(false);
@@ -1589,7 +1596,7 @@ export default function InsuranceClaimDetail() {
     return photosGallery ? withOwner.replace("</body>", `${photosGallery}</body>`) : withOwner;
   };
 
-  const buildPdf = useMemo(() => () => {
+  const buildPdf = useMemo(() => (estimateNumber = claimEstimateNumber) => {
     const ex: any = existing || {};
     const subtotal = parseMoneyInput(estimatedCost) || 0;
     const cleanEstimateText = (text?: string | null) =>
@@ -1607,7 +1614,7 @@ export default function InsuranceClaimDetail() {
       ? formatDateLatin(estimateDate)
       : (ex.estimate_date ? formatDateLatin(ex.estimate_date) : (ex.incident_date ? formatDateLatin(ex.incident_date) : formatDateLatin(new Date())));
     const html = getClaimEstimateHtml({
-      estimateNumber: claimEstimateNumber || null,
+      estimateNumber,
       claimNumber: claimNumber || "—",
       date: estimateDateStr,
       insuranceCompany: company || "—",
@@ -1647,9 +1654,10 @@ export default function InsuranceClaimDetail() {
   async function handleDownloadEstimatePdf() {
     try {
       toast.loading("جاري تحميل تقدير الإصلاح...", { id: "claim-estimate-pdf" });
+      const number = await prepareClaimEstimateNumber();
       await generatePdfFromHtml({
-        htmlContent: buildPdf(),
-        fileName: `Estimate-${claimEstimateNumber || claimNumber || id || "claim"}`,
+        htmlContent: buildPdf(number),
+        fileName: `Estimate-${number}`,
       });
       toast.success("تم تحميل تقدير الإصلاح", { id: "claim-estimate-pdf" });
     } catch (e: any) {
@@ -1851,9 +1859,11 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
   ]);
 
   /** يولّد فاتورة تأمين ضريبية رسمية مع QR ZATCA TLV — لا تصدر قبل تسجيل LPO. */
-  const hasLpoDocument = documents.some((d) => d.type === "lpo");
+  const hasLpoDocument = documents.some((d) => d.type === "lpo") || claimDocs.some((d) => d.category === "lpo");
   const hasRegisteredLpo = !!lpoNumber.trim() || hasLpoDocument;
-  const canIssueTaxInvoice = hasRegisteredLpo;
+  const hasFinalDelivery = !!(existing?.delivered_at || (existing as any)?.vehicle_delivered_at);
+  const canIssueTaxInvoice = hasRegisteredLpo && hasFinalDelivery
+    && (existing?.status === "approved" || existing?.status === "paid");
 
   const resolveInsuranceInvoiceDate = () => {
     const base = lpoDate ? new Date(`${lpoDate}T12:00:00`) : new Date();
@@ -1870,23 +1880,12 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
   const { data: activeInvoice } = useQuery({
     queryKey: queryKeys.claimActiveInvoice(existing?.id),
     enabled: !!existing?.id,
-    queryFn: async () => {
-      const { data } = await supabase
-        .from("insurance_invoices" as any)
-        .select("id,invoice_number,total,subtotal,vat,paid_amount,settlement_discount_amount,status")
-        .eq("claim_id", existing!.id)
-        .neq("status", "cancelled")
-        .maybeSingle();
-      return (data as any) || null;
-    },
+    queryFn: () => readActiveClaimInsuranceInvoice(existing!.id),
   });
   const hasActiveInvoice = !!activeInvoice;
 
   const generateTaxInvoice = async () => {
-    if (!canIssueTaxInvoice) {
-      toast.error("لا يمكن إنشاء فاتورة التأمين قبل تسجيل LPO أو رفع ملف LPO.");
-      return;
-    }
+    if (!id || !existing?.tenant_id) return;
     if (!insuranceCo) {
       toast.error("يرجى اختيار شركة التأمين أولاً");
       return;
@@ -1902,20 +1901,10 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
       return;
     }
 
-    // مبالغ من المطالبة: المبلغ المعتمد من شركة التأمين يُعتبر الإجمالي النهائي الشامل للضريبة.
-    // نعرض صافي ما قبل VAT والـ VAT كتفصيل فقط، بدون تغيير إجمالي الاعتماد.
+    // Use the same billing amounts that the database validates at issuance.
     const lpo = getLpoValues();
-    const approvedRaw = parseMoneyInput(lpo.amount) || parseMoneyInput(approvedAmount) || parseMoneyInput(estimatedCost) || 0;
-    if (approvedRaw <= 0) {
-      toast.error("لا يمكن إصدار فاتورة بمبلغ صفر — أدخل المبلغ المعتمد أولاً.");
-      return;
-    }
-    const VAT_RATE = 0.05;
-    const approvedBreakdown = splitVatInclusiveAmount(approvedRaw, VAT_RATE);
-    const subtotal = approvedBreakdown.subtotalBeforeVat;
-    const vat = approvedBreakdown.vatAmount;
-    const total = approvedBreakdown.totalIncludingVat;
-    const invNumber = `TI-${claimNumber.replace(/[^A-Z0-9-]/gi, "")}-${new Date().getFullYear()}`;
+    const evidence = await readInsuranceBillingEvidence(id);
+    const { subtotal, vat, total } = evidence;
     const invoiceIssueDate = resolveInsuranceInvoiceDate();
 
     // QR (ZATCA TLV) من بيانات الورشة (البائع) — لا من بيانات شركة التأمين.
@@ -1952,7 +1941,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
           quantity: Number(u.quantity) || 1,
           unitPrice: +(((Number(u.unit_price) || 0)) * scale).toFixed(3),
           discount: 0,
-          tax: VAT_RATE * 100,
+          tax: OMAN_VAT_RATE * 100,
         }));
     }
     if (invoiceItems.length === 0) {
@@ -1961,13 +1950,33 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
         quantity: 1,
         unitPrice: subtotal,
         discount: 0,
-        tax: VAT_RATE * 100,
+        tax: OMAN_VAT_RATE * 100,
       }];
     }
 
     const dueDays = insuranceCo.payment_terms_days || 90;
     const due = new Date(invoiceIssueDate);
     due.setDate(due.getDate() + dueDays);
+    const invoice = await issueInsuranceInvoice.mutateAsync({
+      tenant_id: existing.tenant_id,
+      claim_id: id,
+      insurance_company_id: insuranceCo.id,
+      insurance_company_name: insuranceCo.name,
+      vehicle_make: vehicle?.brand ?? vehicleMake ?? null,
+      vehicle_model: vehicle?.model ?? vehicleModel ?? null,
+      vehicle_plate: vehicle?.plate_number ?? vehiclePlate ?? null,
+      subtotal,
+      vat,
+      total,
+      status: "issued",
+      invoice_date: invoiceIssueDate.toISOString().slice(0, 10),
+      issued_at: invoiceIssueDate.toISOString(),
+      due_date: due.toISOString().slice(0, 10),
+      notes: [notes, lpo.note ? `LPO Note: ${lpo.note}` : ""].filter(Boolean).join("\n") || null,
+      lpo_number: evidence.lpo_number,
+      items: invoiceItems.map((item) => ({ description: item.description, quantity: item.quantity, unit_price: item.unitPrice })),
+    });
+    const invNumber = invoice.invoice_number;
 
     const html = getInsuranceTaxInvoiceHtml({
       docType: "invoice",
@@ -1999,71 +2008,37 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
       insuranceIban: (insuranceCo as any).iban ?? undefined,
       insuranceBankAccountName: (insuranceCo as any).bank_account_name ?? undefined,
       qrDataUrl,
-      lpoNumber: lpo.number.trim() || undefined,
+      lpoNumber: invoice.lpo_number || undefined,
     });
 
     setTaxInvoiceHtml(html);
     setTaxInvoiceNumber(invNumber);
     setShowTaxInvoice(true);
 
-    // حفظ نسخة في جدول insurance_invoices لتظهر في صفحة محاسبة المطالبات (مزامنة فورية)
-    try {
-      const { data: tenant } = await supabase.rpc("get_user_tenant_id");
-      if (tenant && existing?.id) {
-        // منع تكرار فاتورة نشطة لنفس المطالبة (Single Source of Truth)
-        const { data: existingInv } = await supabase
-          .from("insurance_invoices" as any)
-          .select("id,invoice_number")
-          .eq("claim_id", existing.id)
-          .neq("status", "cancelled")
-          .maybeSingle();
-
-        if (existingInv) {
-          toast.info(
-            `هذه المطالبة لديها فاتورة نشطة بالفعل (#${(existingInv as any).invoice_number}) — لم يتم إنشاء فاتورة جديدة.`
-          );
-        } else {
-          const persistedItems = invoiceItems.map((it) => ({
-            description: it.description,
-            quantity: Number(it.quantity) || 1,
-            unit_price: Number(it.unitPrice) || 0,
-          }));
-
-          const { data: insertedInvoice, error: insErr } = await supabase.from("insurance_invoices" as any).insert({
-            tenant_id: tenant as string,
-            claim_id: existing.id,
-            invoice_number: "", // الـ trigger يولّد الرقم INS-INV-XXXXX
-            insurance_company_id: insuranceCo?.id ?? null,
-            insurance_company_name: insuranceCo?.name ?? company,
-            vehicle_make: vehicle?.brand ?? (existing as any)?.vehicle_make ?? null,
-            vehicle_model: vehicle?.model ?? (existing as any)?.vehicle_model ?? null,
-            vehicle_plate: vehicle?.plate_number ?? (existing as any)?.vehicle_plate ?? null,
-            subtotal,
-            vat,
-            total,
-            paid_amount: 0,
-            status: "issued",
-            invoice_date: invoiceIssueDate.toISOString().slice(0, 10),
-            issued_at: invoiceIssueDate.toISOString(),
-            due_date: due.toISOString().slice(0, 10),
-            notes: [notes, lpo.note ? `LPO Note: ${lpo.note}` : ""].filter(Boolean).join("\n") || null,
-            lpo_number: lpo.number.trim() || null,
-            items: persistedItems,
-          } as any).select("id,invoice_number").single();
-          if (insErr) throw insErr;
-          queryClient.invalidateQueries({ queryKey: queryKeys.insuranceInvoices.all });
-          toast.success("تم حفظ الفاتورة في محاسبة المطالبات");
-          if ((insertedInvoice as any)?.id) {
-            navigate(`/insurance/accounting?invoice=${(insertedInvoice as any).id}`);
-          } else {
-            navigate("/insurance/accounting");
-          }
-        }
-      }
-    } catch (e: any) {
-      console.warn("persist insurance invoice failed", e);
-    }
   };
+
+  async function saveAndIssueTaxInvoice() {
+    if (invoiceSubmission.current) return;
+    invoiceSubmission.current = true;
+    setIssuingInvoice(true);
+    try {
+      const savedClaim = await handleSave();
+      if (!savedClaim) return;
+      if ((savedClaim.vehicle_id || "") !== vehicleId) {
+        toast.error(workspaceText(
+          "تغيّر ربط المركبة أثناء الحفظ. راجع بيانات المركبة المحدّثة ثم أعد إصدار الفاتورة.",
+          "The linked vehicle changed during save. Review the updated vehicle details and try issuing the invoice again.",
+        ));
+        return;
+      }
+      await generateTaxInvoice();
+    } catch (error) {
+      toast.error(insuranceInvoiceError(error, isEnglish));
+    } finally {
+      invoiceSubmission.current = false;
+      setIssuingInvoice(false);
+    }
+  }
 
   const hasUnsavedChanges = useMemo(() => {
     if (!existing || isNew) return false;
@@ -2190,6 +2165,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
       await cancelLatestFinalizedVehicleHandover({
         workOrderId: workOrderCloudId,
         claimId: id,
+        visitId: (existing as typeof existing & { vehicle_entry_id?: string })?.vehicle_entry_id ?? null,
         reason,
       });
 
@@ -2349,13 +2325,27 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
         queryClient.invalidateQueries({ queryKey: queryKeys.insuranceClaims.all }),
         queryClient.invalidateQueries({ queryKey: queryKeys.claimOperation(id) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.jobOrders.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.vehicleEntries.all }),
+        queryClient.invalidateQueries({ queryKey: ["vehicle_visit"] }),
       ]);
 
       setStatus(targetStatus);
       setRejectionReason("");
       setShowReopenClaimDialog(false);
       setTab(targetStatus === "approved" ? "workorder" : "inspect");
-      toast.success(targetStatus === "approved" ? "تمت إعادة المطالبة بحالة معتمدة" : "تمت إعادة المطالبة وبانتظار الموافقة");
+      toast.success(targetStatus === "approved"
+        ? workspaceText("تمت إعادة المطالبة بحالة معتمدة", "Claim reopened as approved")
+        : workspaceText("تمت إعادة المطالبة وبانتظار الموافقة", "Claim reopened and awaiting approval"));
+      const linkedEntryId = vehicleEntryByClaimQuery.data?.id;
+      if (verifiedClaim.cancelled_handover_signed_at && linkedEntryId) {
+        toast.info(workspaceText(
+          "يوجد محضر تسليم موقّع عند الإلغاء. افتح ملف المركبة لتسجيل عودتها عند وصولها الفعلي.",
+          "A signed cancellation handover is on file. Open the vehicle file to record its return once it physically arrives.",
+        ), { action: {
+          label: workspaceText("فتح ملف المركبة", "Open vehicle file"),
+          onClick: () => navigate(`/vehicle-entry/${linkedEntryId}`),
+        } });
+      }
       if (followUpWarnings.length) toast.warning(followUpWarnings.join(" — "));
     } catch (error: any) {
       toast.error(error?.message || "تعذر إعادة المطالبة");
@@ -2486,6 +2476,9 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
     claim_approved: "تم اعتماد المطالبة",
     claim_lpo_saved: "تم حفظ بيانات LPO",
     insurance_invoice_created: "تم إنشاء فاتورة التأمين",
+    insurance_invoice_replaced: workspaceText("تم تصحيح فاتورة التأمين وإصدار البديل", "Insurance invoice corrected and replaced"),
+    insurance_invoice_replacement_reversed: workspaceText("أعيدت فاتورة التأمين الأصلية وأُلغي البديل", "Original insurance invoice restored and replacement cancelled"),
+    insurance_invoice_amended_same_number: workspaceText("صُحّحت بنود فاتورة التأمين بنفس الرقم", "Insurance invoice items corrected under the same number"),
     document_generated: "تم إنشاء مستند للمطالبة",
     claim_estimate_sent: "تم تسجيل إرسال تقدير الإصلاح",
   };
@@ -2536,9 +2529,27 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
     }
     return String(value);
   };
-  const renderAuditDetails = (details: unknown) => {
+  const renderAuditDetails = (details: unknown, action: string) => {
     if (!details || typeof details !== "object") return [];
-    return Object.entries(details as Record<string, unknown>).map(([key, value]) => ({
+    const data = details as Record<string, unknown>;
+    if (action === "insurance_invoice_replaced") {
+      return [
+        { label: workspaceText("الفاتورة الأصلية", "Original invoice"), value: renderAuditValue(data.original_invoice_number) },
+        { label: workspaceText("الفاتورة البديلة", "Replacement invoice"), value: renderAuditValue(data.replacement_invoice_number) },
+        { label: workspaceText("سبب التصحيح", "Correction reason"), value: renderAuditValue(data.reason) },
+      ];
+    }
+    if (action === "insurance_invoice_replacement_reversed" || action === "insurance_invoice_amended_same_number") {
+      return [
+        { label: workspaceText("الفاتورة السارية", "Active invoice"), value: renderAuditValue(data.invoice_number) },
+        ...(action === "insurance_invoice_replacement_reversed" ? [
+          { label: workspaceText("البديل الملغى", "Cancelled replacement"), value: renderAuditValue(data.replacement_invoice_number) },
+        ] : []),
+        { label: workspaceText("مرجع التعديل", "Amendment reference"), value: renderAuditValue(data.amendment_number) },
+        { label: workspaceText("سبب التصحيح", "Correction reason"), value: renderAuditValue(data.reason) },
+      ];
+    }
+    return Object.entries(data).map(([key, value]) => ({
       label: auditFieldLabels[key] || key,
       value: renderAuditValue(value),
     }));
@@ -2597,9 +2608,12 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
         </div>
         <div className="flex flex-wrap justify-end gap-2 border-t pt-2">
           <TemplatePicker docType="insurance_tax_invoice" size="sm" />
-          <Button onClick={async () => { if (await handleSave()) await generateTaxInvoice(); }} disabled={isNew || updateClaim.isPending || !canIssueTaxInvoice || hasActiveInvoice} className="min-h-11 gap-2 whitespace-normal">
+          <Button onClick={saveAndIssueTaxInvoice} disabled={isNew || updateClaim.isPending || issuingInvoice || !canIssueTaxInvoice || hasActiveInvoice} className="min-h-11 gap-2 whitespace-normal">
             <FileText size={16} /> إنشاء الفاتورة الضريبية
           </Button>
+          {!isNew && !hasFinalDelivery && (
+            <p className="basis-full text-xs text-muted-foreground">{workspaceText("تصدر فاتورة التأمين بعد تسجيل التسليم النهائي.", "Insurance invoices can be issued after final delivery is recorded.")}</p>
+          )}
           {activeInvoice && (
             <Button variant="outline" onClick={() => navigate(`/insurance/accounting?invoice=${(activeInvoice as any).id || ""}`)} className="min-h-11 gap-2 whitespace-normal">
               <FileText size={16} /> فتح الفاتورة
@@ -2663,7 +2677,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
               <div className="text-xs text-muted-foreground">{workspaceText("وصول المركبة", "Vehicle arrival")}: <span className="font-medium text-foreground">{workshopArrivalDate ? formatDateLatin(workshopArrivalDate) : workspaceText("لم يُسجل بعد", "Not recorded yet")}</span></div>
               <VehicleVisitBadge source="claim" id={id} interactive={false} />
             </div>
-            {vehicleEntryByClaimQuery.data ? <Button variant="outline" className="min-h-11 gap-2 whitespace-normal" onClick={() => navigate(`/vehicle-entry/${vehicleEntryByClaimQuery.data.id}`)}><Car size={16} className="shrink-0" />{workspaceText("فتح ملف المركبة", "Open vehicle file")}</Button> : <Button id="claim-record-vehicle-arrival" variant="outline" className="min-h-11 gap-2 whitespace-normal" onClick={() => { setConfirmedActualArrival(false); setConfirmArrivalOpen(true); }} disabled={registeringVehicleEntry || vehicleEntryByClaimQuery.isLoading || vehicleEntryByClaimQuery.isError || status === "cancelled"}><Car size={16} className="shrink-0" />{registeringVehicleEntry ? workspaceText("جارٍ تسجيل الدخول...", "Recording arrival…") : workspaceText("تسجيل دخول المركبة", "Record vehicle arrival")}</Button>}
+            {vehicleEntryByClaimQuery.data ? <Button variant="outline" className="min-h-11 gap-2 whitespace-normal" onClick={() => navigate(`/vehicle-entry/${vehicleEntryByClaimQuery.data.id}`)}><Car size={16} className="shrink-0" />{workspaceText("فتح ملف المركبة", "Open vehicle file")}</Button> : <Button id="claim-record-vehicle-arrival" variant="outline" className="min-h-11 gap-2 whitespace-normal" onClick={openClaimArrival} disabled={registeringVehicleEntry || vehicleEntryByClaimQuery.isLoading || vehicleEntryByClaimQuery.isError || status === "cancelled"}><Car size={16} className="shrink-0" />{registeringVehicleEntry ? workspaceText("جارٍ تسجيل الدخول...", "Recording arrival…") : workspaceText("تسجيل دخول المركبة", "Record vehicle arrival")}</Button>}
           </div>
           {vehicleEntryByClaimQuery.isError && <p role="alert" className="text-sm text-destructive">{t("vehicleVisit.entryLinkReview")}</p>}
         </div>}
@@ -2766,14 +2780,12 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
                   // If user clears or types a different name, drop the linked customer
                   if (customer && customer.name !== v) {
                     setCustomerId("");
-                    setVehicleId("");
                   }
                 }}
                 onSelect={(c) => {
                   setCustomerId(c.id);
                   setOwnerName(c.name);
                   if (c.phone) setOwnerPhone(c.phone);
-                  setVehicleId("");
                 }}
                 customers={customers || []}
               />
@@ -2990,12 +3002,17 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
                   إظهار شعار UPL / Lump Sum
                 </Label>
               </div>
-              <Button variant="outline" size="sm" onClick={() => setShowPdf(true)} className="min-h-11 gap-1.5 whitespace-normal">
+              <Button variant="outline" size="sm" onClick={openClaimEstimatePreview} className="min-h-11 gap-1.5 whitespace-normal">
                 <Printer size={14} /> {claimEstimateLifecycle.status === "not_created" ? "إنشاء/معاينة تقدير الإصلاح" : "فتح/تحديث تقدير الإصلاح"}
               </Button>
               <Button variant="outline" size="sm" onClick={handleDownloadEstimatePdf} className="min-h-11 gap-1.5 whitespace-normal">
                 <Download size={14} /> تحميل تقدير الإصلاح
               </Button>
+              {claimEstimateNumberState?.historical_conflict && (
+                <p role="status" className="basis-full rounded-md border border-amber-300 px-3 py-2 text-xs">
+                  {workspaceText("رقم التقدير التاريخي مكرر. افتح النسخة المحفوظة من المستندات.", "This historical estimate number is shared by multiple claims. Open the preserved document from Documents.")}
+                </p>
+              )}
               {claimEstimateLifecycle.status === "modified_after_send" && (
                 <div className="basis-full rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
                   تم تعديل بيانات التقدير بعد آخر إرسال. افتح التقدير لمراجعة النسخة الحالية ثم أعد إرسالها لشركة التأمين.
@@ -3371,7 +3388,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
             {claimAudit.length === 0 ? (
               <div className="text-sm text-muted-foreground border rounded-lg p-4 text-center">لا توجد أحداث مسجلة بعد</div>
             ) : claimAudit.map((item: any) => {
-              const details = renderAuditDetails(item.details);
+              const details = renderAuditDetails(item.details, item.action);
               return (
                 <div key={item.id} className="flex items-start gap-3 rounded-lg border border-border bg-secondary/20 p-3">
                   <div className="mt-1 h-2.5 w-2.5 rounded-full bg-primary shrink-0" />
@@ -3404,7 +3421,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
       )}
 
       {/* Estimate PDF — auto-saves to archive as claim_estimate */}
-      {!isNew && id && showPdf && (() => {
+      {!isNew && id && showPdf && claimEstimateNumber && (() => {
         const html = buildPdf();
         return (
           <PdfPreviewDialog
@@ -3412,11 +3429,11 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
             onOpenChange={setShowPdf}
             htmlContent={html}
             title={`تقدير المطالبة ${claimNumber}`}
-            fileName={`Estimate-${claimEstimateNumber || claimNumber}`}
+            fileName={`Estimate-${claimEstimateNumber}`}
             autoSave={async () => saveClaimDocument({
               claimId: id,
               category: "claim_estimate",
-              fileBaseName: `Estimate-${claimEstimateNumber || claimNumber}`,
+              fileBaseName: `Estimate-${claimEstimateNumber}`,
               htmlContent: html,
               meta: { claim_number: claimNumber, estimate_number: claimEstimateNumber },
             })}
@@ -3559,17 +3576,43 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
       />
 
 
-      <Dialog open={confirmArrivalOpen} onOpenChange={(open) => { if (!registeringVehicleEntry) setConfirmArrivalOpen(open); }}>
-        <DialogContent dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"} className="max-w-md">
+      <Dialog open={confirmArrivalOpen && arrivalForm.claimId === id} onOpenChange={(open) => { if (!registeringVehicleEntry) setConfirmArrivalOpen(open); }}>
+        <DialogContent dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"} className="max-h-[90dvh] max-w-md overflow-y-auto">
           <DialogHeader><DialogTitle>{t("vehicleVisit.confirmActualArrivalTitle")}</DialogTitle></DialogHeader>
           <p className="text-sm text-muted-foreground">{t("vehicleVisit.confirmActualArrivalHint")}</p>
+          <VehicleRunningStatusField
+            value={arrivalForm.runningStatus}
+            onChange={(runningStatus) => setArrivalForm((form) => ({ ...form, runningStatus }))}
+            allowUnknown={!requirementsEnabled}
+            disabled={registeringVehicleEntry}
+          />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="min-w-0 space-y-1.5">
+              <Label htmlFor="claim-arrival-delivery-type">{t("vehicleIntakeWizard.views.arrivalMethod")}</Label>
+              <Select dir={isEnglish ? "ltr" : "rtl"} value={arrivalForm.deliveryType ?? ""} disabled={registeringVehicleEntry}
+                onValueChange={(deliveryType: VehicleEntryDeliveryType) => setArrivalForm((form) => ({ ...form, deliveryType }))}>
+                <SelectTrigger id="claim-arrival-delivery-type"><SelectValue placeholder={workspaceText("اختر طريقة الوصول", "Select arrival method")} /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="owner">{t("vehicleIntakeWizard.views.arrivalOwner")}</SelectItem>
+                  <SelectItem value="driver">{t("vehicleIntakeWizard.views.arrivalDriver")}</SelectItem>
+                  <SelectItem value="tow">{t("vehicleIntakeWizard.views.arrivalTow")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="min-w-0 space-y-1.5">
+              <Label htmlFor="claim-arrival-delivered-by">{t("vehicleIntakeWizard.views.customerPersonName")}</Label>
+              <Input id="claim-arrival-delivered-by" value={arrivalForm.deliveredByName} maxLength={200}
+                required={requirementsEnabled} disabled={registeringVehicleEntry}
+                onChange={(event) => setArrivalForm((form) => ({ ...form, deliveredByName: event.target.value }))} />
+            </div>
+          </div>
           <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={confirmedActualArrival} onCheckedChange={(checked) => setConfirmedActualArrival(checked === true)} />
+            <Checkbox checked={confirmedActualArrival} disabled={registeringVehicleEntry} onCheckedChange={(checked) => setConfirmedActualArrival(checked === true)} />
             {t("vehicleVisit.physicallyArrived")}
           </label>
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setConfirmArrivalOpen(false)}>{t("common.cancel")}</Button>
-            <Button disabled={!confirmedActualArrival || registeringVehicleEntry} onClick={() => { setConfirmArrivalOpen(false); void handleRegisterVehicleEntry(); }}>{t("vehicleVisit.recordArrivalInClaim")}</Button>
+            <Button variant="outline" disabled={registeringVehicleEntry} onClick={() => setConfirmArrivalOpen(false)}>{t("common.cancel")}</Button>
+            <Button disabled={!canConfirmArrival || registeringVehicleEntry} onClick={() => void handleRegisterVehicleEntry()}>{registeringVehicleEntry ? t("vehicleIntakeWizard.saving") : t("vehicleVisit.recordArrivalInClaim")}</Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -3631,6 +3674,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader><DialogTitle>{i18n.t("vehicleVisitMessages.title")}</DialogTitle>
             <DialogDescription>{i18n.t("vehicleVisitMessages.manual")}</DialogDescription></DialogHeader>
+          <p role="status" className="text-sm text-success">{workspaceText("حُفظ اعتماد المطالبة.", "Claim approval saved.")}</p>
           {visitMessageClaimId === id && <SupervisorVisitMessages key={visitMessageClaimId} claimId={visitMessageClaimId} />}
         </DialogContent>
       </Dialog>
@@ -3696,11 +3740,12 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
           damagePhotos={damagePhotos}
           savedDocs={claimDocs.map(d => ({ id: d.id, file_path: d.file_path, category: d.category, created_at: d.created_at }))}
           buildAndSaveEstimatePdf={async () => {
-            const html = buildPdf();
+            const number = await prepareClaimEstimateNumber();
+            const html = buildPdf(number);
             const res = await saveClaimDocument({
               claimId: id, category: "claim_estimate",
-              fileBaseName: `Estimate-${claimEstimateNumber || claimNumber}`,
-              htmlContent: html, meta: { claim_number: claimNumber, estimate_number: claimEstimateNumber, sent_via: "email" },
+              fileBaseName: `Estimate-${number}`,
+              htmlContent: html, meta: { claim_number: claimNumber, estimate_number: number, sent_via: "email" },
             });
             refreshClaimMedia();
             return res?.url ?? null;

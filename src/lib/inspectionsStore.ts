@@ -168,6 +168,22 @@ function refresh(): Promise<void> {
   return request;
 }
 
+/** Refresh just the saved report's list card, without fetching its media or other reports. */
+async function refreshSummary(code: string): Promise<void> {
+  const ctx = await context();
+  const revision = detailRevisions.get(code);
+  const { data, error } = await supabase.from("inspections").select(SUMMARY_COLUMNS)
+    .eq("tenant_id", ctx.tenant).eq("inspection_code", code).maybeSingle();
+  assertScope(ctx.scope);
+  if (error) throw error;
+  if (!data || detailRevisions.get(code) !== revision) return;
+  const summary = mapRow(data);
+  detailsCache.delete(summary.id);
+  cache = [summary, ...cache.filter((record) => record.id !== summary.id)]
+    .sort((a, b) => b.date.localeCompare(a.date));
+  emit();
+}
+
 /** Linked report cards need only summaries for this exact persisted work order. */
 export async function fetchInspectionSummariesForOrder(tenantId: string, jobOrderId: string): Promise<InspectionSummary[]> {
   const ctx = await context(tenantId);
@@ -422,4 +438,5 @@ export const inspectionsStore = {
     return () => { listeners.delete(listener); };
   },
   refresh,
+  refreshSummary,
 };

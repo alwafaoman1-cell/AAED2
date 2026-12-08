@@ -44,6 +44,11 @@ export async function buildClaimEngineerDocumentPdf(document: ClaimEngineerGener
       htmlContent = getClaimEstimateHtml(data as unknown as Parameters<typeof getClaimEstimateHtml>[0], language);
       break;
     }
+    case "inspection_report": {
+      const { buildInsuranceInspectionHtml } = await import("./insuranceInspectionPdf");
+      htmlContent = buildInsuranceInspectionHtml(data as unknown as Parameters<typeof buildInsuranceInspectionHtml>[0], language);
+      break;
+    }
     case "work_order": case "quote": case "insurance_invoice": {
       const pdf = await import("./pdfGenerator");
       await pdf.getTemplateSettingsAsync();

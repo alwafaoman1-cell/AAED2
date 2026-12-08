@@ -197,6 +197,12 @@ export async function searchSalesDocuments(tenantId: string, search: string): Pr
 }
 
 export async function fetchNextNonInvoiceNumber(tenantId: string, type: Exclude<SalesDocType, "invoice">): Promise<string> {
+  if (type === "quote") {
+    const { data, error } = await (supabase.rpc as any)("peek_next_sales_quote_number");
+    if (error) throw error;
+    if (typeof data !== "string" || !data.trim()) throw new Error("SALES_QUOTE_NUMBER_UNAVAILABLE");
+    return data.trim();
+  }
   const prefix = numberPrefix(type);
   const year = new Date().getFullYear();
   const { data, error } = await supabase.from("sales_documents")

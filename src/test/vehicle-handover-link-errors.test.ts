@@ -7,8 +7,8 @@ import { saveVehicleDeliveryReceiptDraft, finalizeVehicleDeliveryReceipt } from 
 
 const id = "00000000-0000-4000-8000-000000000001";
 function query(result: unknown) {
-  const q = { select: vi.fn(), eq: vi.fn(), limit: vi.fn(), update: vi.fn(), maybeSingle: vi.fn(async () => result), single: vi.fn(async () => result) };
-  for (const key of ["select", "eq", "limit", "update"] as const) q[key].mockReturnValue(q);
+  const q = { select: vi.fn(), eq: vi.fn(), is: vi.fn(), limit: vi.fn(), update: vi.fn(), maybeSingle: vi.fn(async () => result), single: vi.fn(async () => result) };
+  for (const key of ["select", "eq", "is", "limit", "update"] as const) q[key].mockReturnValue(q);
   return q;
 }
 function setup(message: string) {

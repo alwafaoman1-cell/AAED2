@@ -6,7 +6,7 @@ export type ClaimEngineerEmailRecipientMode = "engineer" | "owner_test";
 export const CLAIM_ENGINEER_OWNER_TEST_EMAIL = "alwafa.oman1@gmail.com";
 
 export type ClaimEngineerEmailDocumentKind = "source_document" | "vehicle_photo" | "repair_estimate" | "quote" | "invoice"
-  | "work_order" | "signed_intake" | "technical_declaration";
+  | "work_order" | "signed_intake" | "technical_declaration" | "inspection_report";
 
 const names: Record<ClaimEngineerEmailTemplateId, [string, string]> = {
   inspection_status: ["فحص وحالة المركبة", "Vehicle inspection and status"],
@@ -21,13 +21,14 @@ const categories: Record<ClaimEngineerEmailDocumentKind, [string, string]> = {
   signed_intake: ["نموذج الدخول الموقّع", "Signed vehicle intake"],
   source_document: ["أصول المستندات المرفوعة وOCR", "Uploaded and OCR originals"],
   repair_estimate: ["تقدير الإصلاح", "Repair estimate"],
+  inspection_report: ["نموذج الفحص", "Inspection form"],
   technical_declaration: ["الإقرار الفني", "Technical declaration"],
   quote: ["عروض الأسعار", "Quotations"],
   work_order: ["أوامر العمل", "Work orders"],
   invoice: ["الفواتير", "Invoices"],
 };
 export const CLAIM_ENGINEER_DOCUMENT_ORDER: ClaimEngineerEmailDocumentKind[] = [
-  "vehicle_photo", "signed_intake", "source_document", "repair_estimate", "technical_declaration", "quote", "work_order", "invoice",
+  "vehicle_photo", "signed_intake", "source_document", "repair_estimate", "inspection_report", "technical_declaration", "quote", "work_order", "invoice",
 ];
 export function claimEngineerTemplateLabel(id: ClaimEngineerEmailTemplateId, language: "ar" | "en") {
   return names[id]?.[language === "en" ? 1 : 0] || id;

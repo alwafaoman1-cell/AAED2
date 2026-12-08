@@ -159,6 +159,35 @@ describe("supervisor intake scope isolation", () => {
     expect(mock.navigate).not.toHaveBeenCalled(); expect(mock.success).not.toHaveBeenCalled();
   });
 
+  it.each([{ status: "Draft" }, { entry_number: "VE-OTHER" }])(
+    "keeps a saved draft's identity and waits for a matching confirmation read-back (%j)",
+    async mismatch => {
+      const draft = {
+        ...entry(), status: "Draft", updated_at: "2026-11-05T10:30:00Z",
+        delivered_by: { full_name: "Visit customer" },
+      };
+      mock.params = { id: draft.id };
+      mock.search = "";
+      mock.get.mockResolvedValueOnce(draft);
+      const h = editor();
+      await waitFor(() => expect(h.result.current.form.id).toBe(draft.id));
+      act(() => h.result.current.patchCondition({ running_status: "running" }));
+      expect(h.result.current.canSave).toBe(true);
+      mock.get.mockResolvedValueOnce({ ...entry(), ...mismatch });
+
+      await act(async () => { await h.result.current.handleSave("Issued"); });
+
+      expect(mock.save).toHaveBeenCalledWith(expect.objectContaining({
+        id: draft.id, entry_number: draft.entry_number, status: "Issued",
+      }), "staff");
+      expect(mock.error).toHaveBeenCalledOnce();
+      expect(mock.success).not.toHaveBeenCalled();
+      expect(mock.navigate).not.toHaveBeenCalled();
+      expect(h.result.current.form.id).toBe(draft.id);
+      expect(h.result.current.form.entry_number).toBe(draft.entry_number);
+    },
+  );
+
   it("does not load a source or permit saving without a tenant", () => {
     mock.tenant = null; const h = editor(); expect(h.result.current.canSave).toBe(false); expect(mock.source).not.toHaveBeenCalled();
   });

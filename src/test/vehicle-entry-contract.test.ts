@@ -190,7 +190,9 @@ describe("vehicle entry receipt contract", () => {
     expect(detail).toContain("entry.vehicle || entry.vehicles");
     expect(detail).toContain("entry.delivered_by || entry.delivered_by_snapshot");
     expect(detail).toContain("entry.damage_marks || entry.vehicle_entry_damage_marks");
-    expect(detail).toContain("item.url || item.public_url");
+    expect(detail).toContain("<VehicleVisitAttachments entryId={entry.id} />");
+    const attachments = read("src/components/vehicle-entry/VehicleVisitAttachments.tsx");
+    expect(attachments).toContain("src={item.url}");
   });
 
   it("renders the entry barcode and the saved declaration into print HTML", () => {

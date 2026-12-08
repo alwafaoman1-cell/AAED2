@@ -28,7 +28,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import {
-  salesStore, SalesDoc, SalesDocType, statusLabel,
+  cryptoRandom, salesStore, SalesDoc, SalesDocType, statusLabel,
 } from "@/lib/salesStore";
 import SalesStatusBadge from "./SalesStatusBadge";
 import PdfPreviewDialog from "@/components/PdfPreviewDialog";
@@ -42,6 +42,8 @@ import UnifiedSendButton from "@/components/UnifiedSendButton";
 import { supabase } from "@/integrations/supabase/client";
 import { getCurrentTenantId } from "@/lib/cloud/createCloudStore";
 import { PDF_HTML_SANDBOX, safePdfImageSrc, sanitizePdfHtml } from "@/lib/safeHtml";
+import { buildHtmlWithPageMarginStyle } from "@/lib/pdfLayoutSettings";
+import { preparePagedPdfDocument, waitForPdfAssets } from "@/lib/pdfDocumentRenderer";
 
 interface Props {
   type: SalesDocType;
@@ -67,7 +69,10 @@ export default function SalesDocDetailPage({ type, backRoute, editRoute, listRou
   const [pdfHtml, setPdfHtml] = useState<string>("");
   const [showPdf, setShowPdf] = useState(false);
   const [previewHtml, setPreviewHtml] = useState<string>("");
-  const safePreviewHtml = useMemo(() => sanitizePdfHtml(previewHtml), [previewHtml]);
+  const safePreviewHtml = useMemo(
+    () => sanitizePdfHtml(type === "quote" ? buildHtmlWithPageMarginStyle(previewHtml, "portrait") : previewHtml),
+    [previewHtml, type],
+  );
   const [printLayout, setPrintLayout] = useState<"cash" | "insurance_style">("cash");
   const [activeTab, setActiveTab] = useState("details");
   const [invoiceRevisions, setInvoiceRevisions] = useState<{
@@ -78,6 +83,8 @@ export default function SalesDocDetailPage({ type, backRoute, editRoute, listRou
     title: string; description: string; onConfirm: () => void;
   } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const duplicateInFlight = useRef(false);
+  const duplicateId = useRef<{ source: string; copy: string } | null>(null);
 
   useEffect(() => {
     const u = salesStore.subscribe(() => setTick((x) => x + 1));
@@ -134,9 +141,24 @@ export default function SalesDocDetailPage({ type, backRoute, editRoute, listRou
       toast.error(error?.message || (isAr ? "تعذر حذف الدفعة" : "Unable to delete payment"));
     }
   }
-  function doDuplicate() {
-    const c = salesStore.duplicate(doc.id);
-    if (c) { toast.success(isAr ? "تم النسخ" : "Copied"); navigate(`${listRoute}/${c.id}`); }
+  async function doDuplicate() {
+    if (duplicateInFlight.current) return;
+    duplicateInFlight.current = true;
+    const pending = duplicateId.current?.source === doc.id
+      ? duplicateId.current
+      : { source: doc.id, copy: cryptoRandom() };
+    duplicateId.current = pending;
+    try {
+      const copy = await salesStore.duplicate(doc.id, pending.copy);
+      if (!copy) throw new Error("SALES_DOCUMENT_COPY_SOURCE_MISSING");
+      duplicateId.current = null;
+      toast.success(isAr ? "تم النسخ" : "Copied");
+      navigate(`${listRoute}/${copy.id}`);
+    } catch {
+      toast.error(isAr ? "تعذّر تأكيد حفظ النسخة. أعد المحاولة." : "Could not confirm the copy was saved. Try again.");
+    } finally {
+      duplicateInFlight.current = false;
+    }
   }
   function setDraft() {
     if (doc.type === "invoice" && (doc.invoiceStatus === "issued" || doc.invoiceStatus === "credited" || !!doc.issuedAt)) {
@@ -207,7 +229,7 @@ export default function SalesDocDetailPage({ type, backRoute, editRoute, listRou
       paidTotal: doc.paidTotal || 0,
       balanceDue: doc.balanceDue,
     };
-    if (type === "quote") return getQuoteHtml({ ...baseData, quoteNumber: doc.number });
+    if (type === "quote") return getQuoteHtml({ ...baseData, quoteNumber: doc.number }, isAr ? "ar" : "en");
 
     if (type === "invoice" && printLayout === "insurance_style") {
       let customer: {
@@ -286,7 +308,7 @@ export default function SalesDocDetailPage({ type, backRoute, editRoute, listRou
     buildHtml().then((h) => { if (!cancelled) setPreviewHtml(h); }).catch(() => {});
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, tick, printLayout]);
+  }, [doc, tick, printLayout, isAr]);
 
   if (!doc) {
     return (
@@ -514,6 +536,14 @@ export default function SalesDocDetailPage({ type, backRoute, editRoute, listRou
                 title="invoice-preview"
                 sandbox={PDF_HTML_SANDBOX}
                 srcDoc={safePreviewHtml}
+                onLoad={(event) => {
+                  const frame = event.currentTarget;
+                  const frameDocument = frame.contentDocument;
+                  if (type !== "quote" || !frameDocument?.querySelector("[data-pdf-continuation-header]")) return;
+                  void waitForPdfAssets(frameDocument).then(() => {
+                    if (frame.contentDocument === frameDocument) preparePagedPdfDocument(frameDocument, "portrait");
+                  });
+                }}
                 className="w-full bg-white"
                 style={{ height: "1100px", border: "0" }}
               />

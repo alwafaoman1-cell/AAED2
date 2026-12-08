@@ -7,9 +7,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { getIntakeReceiptContext, getIntakeReceiptPermissions, verifyIntakeReceipt, type VerifiedIntakeReceipt } from "@/lib/vehicleIntakeReceipt";
 
-export default function VehicleIntakeReceiptCheck({ entryId, receiptId, legacyReason, workflowRequirementOverrideId, onChange, readOnly = false, initialReference = "" }: {
+export default function VehicleIntakeReceiptCheck({ entryId, receiptId, legacyReason, workflowRequirementOverrideId, onChange, readOnly = false, initialReference = "", showMissingReceiptHelp = false }: {
   entryId: string; receiptId?: string | null; legacyReason?: string | null; readOnly?: boolean; initialReference?: string;
   workflowRequirementOverrideId?: string | null;
+  showMissingReceiptHelp?: boolean;
   onChange: (receiptId: string | null, legacyReason: string) => void;
 }) {
   const { i18n } = useTranslation(); const en = i18n.language.startsWith("en"); const text = (ar: string, english: string) => en ? english : ar;
@@ -55,8 +56,23 @@ export default function VehicleIntakeReceiptCheck({ entryId, receiptId, legacyRe
       : text("لم يُسجّل وصل استلام مرتبط", "No linked intake receipt was recorded")}</>
     : legacyReason ? <>{text("استثناء زيارة قديمة:", "Legacy visit exception:")} {legacyReason}</>
       : <>{text("وصل الاستلام المرتبط:", "Linked intake receipt:")} {receiptId || text("لم يُسجّل وصل استلام مرتبط", "No linked intake receipt was recorded")}</>}</div>;
+  const intake = context.data;
+  const missingCurrentReceipt = showMissingReceiptHelp && intake?.entry_id === entryId && intake.required
+    && !context.isError && !workflowRequirementOverrideId && !receiptId
+    && !intake.receipts.some((receipt) => receipt.status === "issued" && receipt.revision === intake.revision);
   return <section className="space-y-2 rounded-lg border p-3" dir={en ? "ltr" : "rtl"}>
     <h3 className="font-semibold">{text("التحقق من وصل الاستلام", "Verify intake receipt")}</h3>
+    {missingCurrentReceipt && <div role="status" className="space-y-2 rounded-md border border-warning/40 p-3 text-sm">
+      <p>{text(
+        "لا يوجد وصل استلام صالح للإصدار الحالي. افتح الزيارة وراجع وصل الاستلام ضمن المستندات. إذا كان نموذج الدخول غير موقّع، يوقّعه مُسلّم المركبة من نموذج الدخول لإصدار الوصل.",
+        "There is no valid intake receipt for the current revision. Open the visit and review the intake receipt under Documents. If the intake form is unsigned, the person who brought in the vehicle must sign that form to issue the receipt.",
+      )}</p>
+      <Button asChild variant="outline" size="sm">
+        <a href={`/vehicle-entry/${encodeURIComponent(entryId)}`} target="_blank" rel="noopener noreferrer">
+          {text("فتح زيارة الدخول في تبويب جديد", "Open intake visit in a new tab")}
+        </a>
+      </Button>
+    </div>}
     <Label htmlFor={`receipt-reference-${id}`}>{text("رقم الوصل أو رمز QR", "Receipt number or QR link")}</Label>
     <Input id={`receipt-reference-${id}`} value={reference} onChange={(e) => { verificationGeneration.current++; setReference(e.target.value); setVerified(null); onChange(null, ""); }} placeholder="VIR-ENT-…" dir="ltr" />
     <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={busy || readingFile || scanning || !reference.trim() || !perms.data?.Verify} onClick={verify}>{text("تحقق من الوصل", "Verify receipt")}</Button><Button type="button" variant="outline" disabled={readingFile} onClick={() => setScanning(!scanning)}>{scanning ? text("إغلاق الكاميرا", "Close camera") : text("مسح QR", "Scan QR")}</Button><Button type="button" variant="outline" disabled={scanning || readingFile} onClick={() => fileRef.current?.click()}>{readingFile ? text("جارٍ قراءة الصورة…", "Reading image…") : text("قراءة صورة QR", "Read QR image")}</Button></div>

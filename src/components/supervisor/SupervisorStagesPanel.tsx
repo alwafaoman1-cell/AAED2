@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,17 @@ export function SupervisorStagesPanel({ row, initialLocation = false }: { row: S
   const [statusOpen, setStatusOpen] = useState(false);
   const [handoverOpen, setHandoverOpen] = useState(false);
   const [locationOpen,setLocationOpen]=useState(initialLocation);
-  const [approvalOpen, setApprovalOpen] = useState(false);
+  const [approvalClaimId, setApprovalClaimId] = useState<string | null>(null);
+  const [approvalSaved, setApprovalSaved] = useState(false);
+  const approvalHeading = useRef<HTMLHeadingElement>(null);
+  const canApprove = hasRole("admin", "manager", "supervisor");
+  useEffect(() => {
+    if (approvalClaimId) approvalHeading.current?.focus();
+  }, [approvalClaimId]);
+  function openApproval(claimId: string) {
+    setApprovalSaved(false);
+    setApprovalClaimId(claimId);
+  }
   const order = useQuery({
     queryKey: ["job_orders", "supervisor_action", profile?.tenant_id, row.entryId, row.workOrderId],
     queryFn: () => readSupervisorOrder(row), enabled: Boolean(row.workOrderId), staleTime: 0,
@@ -44,18 +54,24 @@ export function SupervisorStagesPanel({ row, initialLocation = false }: { row: S
     </div>;
   return <div className="space-y-3">
     <VehicleVisitControlPanel entryId={row.entryId} supervisor supervisorActions={tools}
-      onRequestClaimApproval={row.claimId && hasRole("admin", "manager") ? () => setApprovalOpen(value => !value) : undefined}
+      onRequestClaimApproval={canApprove ? openApproval : undefined}
       onRequestWorkOrderStatus={canStatus && order.data ? () => setStatusOpen(true) : undefined}
       onRequestHandover={canStatus && order.data ? () => setHandoverOpen(true) : undefined} />
-    {approvalOpen && row.claimId && <section className="space-y-2 rounded-lg border border-border p-3" aria-label={t("approveHere")}>
-      <h3 className="text-sm font-semibold">{t("approveHere")}</h3><p className="text-xs text-muted-foreground">{t("approvalHelp")}</p>
-      <SupervisorClaimApproval claimId={row.claimId} onApproved={() => { setApprovalOpen(false); void confirmedRefresh(); }} />
+    {approvalClaimId && canApprove && <section className="space-y-2 rounded-lg border border-border p-3" aria-label={t("approveHere")}>
+      <h3 ref={approvalHeading} tabIndex={-1} className="text-sm font-semibold">{t("approveHere")}</h3>
+      <p className="text-xs text-muted-foreground">{t("approvalHelp")}</p>
+      <SupervisorClaimApproval claimId={approvalClaimId} allowSupervisor onApproved={() => {
+        setApprovalClaimId(null);
+        setApprovalSaved(true);
+        void confirmedRefresh();
+      }} />
     </section>}
+    {approvalSaved && <p role="status" className="text-sm text-success">{t("vehicleVisitMessages.claimApprovalSaved", { ns: "translation" })}</p>}
     {locationOpen && <VehicleVisitQuickActionDialog row={row.visit?.entry || {id:row.entryId,entry_number:row.number}} open
       onOpenChange={setLocationOpen} workspace="supervisor" mode="location"
       onRequestHandover={canStatus && order.data ? ()=>{setLocationOpen(false);setHandoverOpen(true);} : undefined}
       onRequestWorkOrderStatus={canStatus&&order.data?()=>{setLocationOpen(false);setStatusOpen(true);}:undefined}
-      onRequestClaimApproval={row.claimId&&hasRole('admin','manager')?()=>{setLocationOpen(false);setApprovalOpen(true);}:undefined} />}
+      onRequestClaimApproval={canApprove ? claimId => { setLocationOpen(false); openApproval(claimId); } : undefined} />}
     <Suspense fallback={<p role="status">{t("loading")}</p>}>
       {statusOpen && order.data && <WorkOrderStatusDialog order={order.data} cloudJobOrderId={order.data.cloudId}
         open onOpenChange={setStatusOpen} onUpdated={() => void confirmedRefresh()}

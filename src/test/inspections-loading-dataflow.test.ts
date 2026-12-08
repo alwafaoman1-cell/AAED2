@@ -81,6 +81,19 @@ describe("root inspection summary/detail loading", () => {
     unsubscribe();
   });
 
+  it("refreshes only the saved inspection's summary without declaring the list complete", async () => {
+    const q = query({ data: row() });
+    mocks.from.mockReturnValue(q);
+    await api.inspectionsStore.refreshSummary("DR-00007");
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(q.eq).toHaveBeenCalledWith("tenant_id", "tenant-a");
+    expect(q.eq).toHaveBeenCalledWith("inspection_code", "DR-00007");
+    expect(q.select.mock.calls[0][0]).not.toMatch(/\*|details|ai_analysis|photos/);
+    expect(q.range).not.toHaveBeenCalled();
+    expect(api.inspectionsStore.getById("DR-00007")).toMatchObject({ id: "DR-00007", workOrder: "WO-7" });
+    expect(api.inspectionsStore.getLoadState().ready).toBe(false);
+  });
+
   it("does not cap inspection summaries at 500", async () => {
     const rows = Array.from({ length: 501 }, (_, i) => row(`row-${i}`, `DR-${String(i + 1).padStart(5, "0")}`));
     const pages = [0, 200, 400].map((offset) => query({ data: rows.slice(offset, offset + 200), count: rows.length }));

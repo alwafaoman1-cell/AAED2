@@ -7,6 +7,11 @@ import { VehicleVisitControlPanel } from "@/pages/vehicle-entry/VehicleVisitCont
 import i18n from "@/i18n";
 
 const mocks = vi.hoisted(() => ({ detail: vi.fn(), advance: vi.fn(), reconcile: vi.fn(), staff: vi.fn(), resolveOrder:vi.fn(), managerContext:vi.fn(), managerAdjust:vi.fn(), profile:null as any, roles: ["admin"] as string[] }));
+const recordedReturn = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/vehicleCancelledClaimReturn", async (original) => ({
+  ...await original<typeof import("@/lib/vehicleCancelledClaimReturn")>(),
+  getCancelledClaimVehicleReturn: recordedReturn,
+}));
 vi.mock('@/lib/vehicleVisitManager',async original=>({...await original<object>(),getVehicleVisitManagerContext:mocks.managerContext,adjustVehicleVisitManager:mocks.managerAdjust}));
 vi.mock('@/lib/workOrderListActions',()=>({resolveWorkOrderListAction:mocks.resolveOrder}));
 vi.mock('@/components/workorders/VehicleDeliveryReceiptDialog',()=>({default:()=> <div>Canonical vehicle handover form</div>}));
@@ -44,6 +49,7 @@ function renderPanel() {
 beforeEach(async () => {
   await i18n.changeLanguage("ar");
   mocks.detail.mockReset(); mocks.advance.mockReset(); mocks.reconcile.mockReset(); mocks.staff.mockReset();
+  recordedReturn.mockReset();
   mocks.roles = ["admin"];mocks.resolveOrder.mockReset();mocks.resolveOrder.mockResolvedValue({cloudId:'order-1',vehicleId:'vehicle-1'});
   mocks.profile=null;mocks.managerContext.mockReset();mocks.managerAdjust.mockReset();
   mocks.staff.mockResolvedValue([{ user_id: "user-1", full_name: "Test Manager" }]);
@@ -84,6 +90,59 @@ describe("vehicle visit transition panel", () => {
     renderPanel();
     await screen.findByText(i18n.t("vehicleVisit.work_order_link_conflict"));
     expect(screen.getAllByText(i18n.t("vehicleVisit.needs_review"))).toHaveLength(1);
+  });
+  it.each(["admin", "manager", "insurance"])("explains the signed cancellation and scopes the physical return action to managers (%s)", async (role) => {
+    mocks.roles = [role];
+    const restored = visit("arrived", 2);
+    mocks.detail.mockResolvedValue({
+      ...restored, stage: "needs_review", operationalStage: "needs_review", reviewReason: "source_regressed",
+      entry: {
+        ...restored.entry, status: "Issued", tenant_id: "tenant-1", work_order: null,
+        claim: { ...restored.entry.claim, status: "pending", tenant_id: "tenant-1", cancelled_handover_signed_at: "2025-11-28T06:00:00Z" },
+      },
+      workflow: { ...restored.workflow, stage: "cancelled", review_reason: "source_regressed", tenant_id: "tenant-1", vehicle_id: "vehicle-1" },
+      transitions: [{ id: "cancel-event", revision: 2, from_stage: "arrived", to_stage: "cancelled", source: "claim", occurred_at: "2025-11-28T05:59:00Z" }],
+    });
+    renderPanel();
+    await screen.findByText(i18n.t("vehicleVisit.reopenedClaimSignedExit"));
+    const button = screen.queryByRole("button", { name: "تسجيل عودة بعد الإلغاء" });
+    if (role === "insurance") {
+      expect(button).toBeNull();
+      expect(screen.getByText(i18n.t("vehicleVisit.reopenedClaimReviewManager"))).toBeInTheDocument();
+    } else {
+      expect(button).toBeInTheDocument();
+      fireEvent.click(button!);
+      expect(screen.getByLabelText("تاريخ ووقت العودة الفعلية بتوقيت عُمان")).toHaveValue("");
+    }
+    expect(mocks.advance).not.toHaveBeenCalled();
+  });
+  it.each(["missing-pointer", "wrong-result", "matching-result"])("only opens a return visit confirmed against the archived workflow (%s)", async (result) => {
+    mocks.profile = { tenant_id: "tenant-1" };
+    const returnedEntryId = "00000000-0000-4000-8000-000000000004";
+    const original = visit("arrived", 2);
+    mocks.detail.mockResolvedValue({
+      ...original, stage: "cancelled", operationalStage: "cancelled",
+      entry: { ...original.entry, status: "Cancelled", tenant_id: "tenant-1", claim: null, work_order: null },
+      workflow: {
+        ...original.workflow, stage: "cancelled", tenant_id: "tenant-1", vehicle_id: "vehicle-1",
+        cancelled_claim_return_entry_id: result === "missing-pointer" ? null : returnedEntryId,
+      },
+    });
+    recordedReturn.mockResolvedValue({
+      entry_id: result === "matching-result" ? returnedEntryId : "00000000-0000-4000-8000-000000000005",
+    });
+    renderPanel();
+    await screen.findByRole("link", { name: "TEST-1" });
+    const name = i18n.t("vehicleVisit.openCancelledClaimReturn");
+    if (result === "missing-pointer") {
+      expect(recordedReturn).not.toHaveBeenCalled();
+      expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
+    } else if (result === "wrong-result") {
+      await waitFor(() => expect(recordedReturn).toHaveBeenCalledWith("entry-1"));
+      expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole("link", { name })).toHaveAttribute("href", `/vehicle-entry/${returnedEntryId}`);
+    }
   });
   it("shows the handover prerequisite once and keeps its inline action accessible", async () => {
     const ready=visit("approved", 2);
@@ -139,7 +198,7 @@ describe("vehicle visit transition panel", () => {
     mocks.detail.mockResolvedValue(visit("arrived", 0));
     renderPanel();
     expect((await screen.findByRole("button", { name: /الانتقال للمرحلة التالية/ })).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText(/اعتماد هذه المرحلة متاح للمدير/)).toBeTruthy();
+    expect(screen.getByText("لا تتوفر صلاحية اعتماد هذه المرحلة في هذا المسار.")).toBeTruthy();
   });
   it("does not start work while the linked claim still says the vehicle is with the customer", async () => {
     const conflicting = visit("approved", 0);

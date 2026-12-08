@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { roundMoney } from "@/lib/money";
 import { resolveVehicleMediaUrls } from "@/lib/vehicleMediaUrls";
+import { listVehicleEntryOperationalPhotos } from "@/lib/linkedOperationalDocuments";
 
 type Row = Record<string, any>;
 const EXPENSE_SELECTION = "id,voucher_number,date,created_at,updated_at,status,expense_type,expense_scope,work_order_channel,description,category_name,total,subtotal,amount,vat_amount,vehicle_id,linked_vehicle_plate,work_order_id,linked_work_order_id,claim_id,supplier_id,archived_at,deleted_at";
@@ -269,9 +270,10 @@ export async function fetchVehicle360Snapshot(tenantId: string, vehicleId: strin
   return { ...base, timeline, financial, activeWorkOrder, activeClaim, currentPresence: presence, firstVisitAt: visitDates[0] || null, lastVisitAt: visitDates.at(-1) || null };
 }
 
-export async function fetchVehicle360Media(tenantId: string, vehicleId: string, workOrderIds: string[], claimIds: string[]) {
+export async function fetchVehicle360Media(tenantId: string, vehicleId: string, workOrderIds: string[], claimIds: string[], entryIds: string[] = []) {
   const selection = "id,media_type,category,caption,description,file_name,file_size,mime_type,public_url,storage_bucket,storage_path,stage,source,vehicle_id,work_order_id,claim_id,vehicle_entry_id,uploaded_at,uploaded_by,created_at,deleted_at";
-  const groups = await Promise.all([
+  const [operationalPhotos, ...groups] = await Promise.all([
+    listVehicleEntryOperationalPhotos(tenantId, entryIds),
     rows((supabase.from("vehicle_media") as any).select(selection).eq("tenant_id", tenantId).eq("vehicle_id", vehicleId).is("deleted_at", null).order("uploaded_at", { ascending: false })),
     workOrderIds.length ? rows((supabase.from("vehicle_media") as any).select(selection).eq("tenant_id", tenantId).in("work_order_id", workOrderIds).is("deleted_at", null)) : Promise.resolve([]),
     claimIds.length ? rows((supabase.from("vehicle_media") as any).select(selection).eq("tenant_id", tenantId).in("claim_id", claimIds).is("deleted_at", null)) : Promise.resolve([]),
@@ -280,7 +282,12 @@ export async function fetchVehicle360Media(tenantId: string, vehicleId: string, 
   const resolved = await resolveVehicleMediaUrls(unique);
   // The existing archive/print views read public_url. Supply a fresh URL in
   // memory only; the stored row continues to hold the durable Storage path.
-  return resolved.map((row) => ({ ...row, public_url: row.url || null }));
+  const visitPhotos = operationalPhotos.map(photo => ({ id: photo.id, media_type: "image",
+    source: "vehicle_entry", category: "operational", vehicle_id: vehicleId, vehicle_entry_id: photo.entryId,
+    file_name: photo.name, mime_type: photo.mimeType, public_url: photo.url || null,
+    uploaded_at: photo.linkedAt, uploaded_by: photo.linkedBy }));
+  const media: Row[] = [...resolved.map((row) => ({ ...row, public_url: row.url || null })), ...visitPhotos];
+  return media.sort((left, right) => String(right.uploaded_at || "").localeCompare(String(left.uploaded_at || "")));
 }
 
 export async function fetchVehicle360Estimates(tenantId: string, vehicleId: string, workOrderIds: string[], claimIds: string[]) {

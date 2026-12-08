@@ -34,6 +34,7 @@ export const VehicleVisitInlineActions=forwardRef<VehicleVisitInlineActionHandle
   const claim=entry?.claim||entry?.converted_claim,order=entry?.work_order||entry?.converted_work_order;
   const insurance=getVehicleVisitBillingKind(entry)==='insurance';
   const manager=hasRole('admin','manager');
+  const canApprove = manager || (insurance && Boolean(entry?.id) && !entry._claimOnly && hasRole('supervisor'));
   const canPrepare=hasRole('admin','manager','insurance','supervisor');
   const closed=['cancelled','rejected','paid'].includes(claim?.status)||entry?.status==='Cancelled';
   const update=useUpdateClaimStatus({notify:false});
@@ -50,7 +51,7 @@ export const VehicleVisitInlineActions=forwardRef<VehicleVisitInlineActionHandle
         }else if(action==='claim'||action==='order'){
           if(!canPrepare||entry?._claimOnly||closed)throw new Error(t('vehicleVisitWorkspace.readOnly'));
           if(action==='claim'){
-            const saved=await convertVehicleEntryToClaim(entry.id,user?.id);
+            const saved=await convertVehicleEntryToClaim(entry.id);
             if(!saved.claim_id)throw new Error(t('vehicleVisitWorkspace.failed'));
           }else{
             const saved=await createWorkOrderFromVehicleEntry(entry.id,user?.id);
@@ -73,21 +74,21 @@ export const VehicleVisitInlineActions=forwardRef<VehicleVisitInlineActionHandle
   const {mutate:requestOrderAction}=operation;
   useImperativeHandle(ref,()=>({
     openOrderAction:action=>{if(!lock.current)requestOrderAction(action);},
-    openApproval:()=>{if(manager&&claim?.status==='pending'&&!operation.isPending){setApprovalOpen(true);setCancelOpen(false);}},
-  }),[requestOrderAction,manager,claim?.status,operation.isPending]);
+    openApproval:()=>{if(canApprove&&claim?.status==='pending'&&!operation.isPending){setApprovalOpen(true);setCancelOpen(false);}},
+  }),[requestOrderAction,canApprove,claim?.status,operation.isPending]);
   if (isVehicleReviewVisit(entry)) return null;
   return <section className="space-y-3" aria-label={t('vehicleVisitWorkspace.actions')}>
     {['cancelled','rejected'].includes(claim?.status)&&<p role="status" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">{t('vehicleVisitWorkspace.cancelled')} · {t('vehicleVisitWorkspace.cancelledHint')}</p>}
     <div className="flex flex-wrap gap-2">
       {!entry?._claimOnly&&!closed&&insurance&&!claim&&canPrepare&&<Button variant="outline" disabled={operation.isPending} onClick={()=>operation.mutate('claim')}><ShieldCheck className="me-2 h-4 w-4"/>{t('vehicleVisitWorkspace.createClaim')}</Button>}
-      {claim?.status==='pending'&&manager&&<Button className="bg-success text-success-foreground hover:bg-success/90" aria-expanded={approvalOpen} disabled={operation.isPending} onClick={()=>{setApprovalOpen(!approvalOpen);setCancelOpen(false);}}><ShieldCheck className="me-2 h-4 w-4"/>{t('vehicleVisitWorkspace.approval')}</Button>}
+      {claim?.status==='pending'&&canApprove&&<Button className="bg-success text-success-foreground hover:bg-success/90" aria-expanded={approvalOpen} disabled={operation.isPending} onClick={()=>{setApprovalOpen(!approvalOpen);setCancelOpen(false);}}><ShieldCheck className="me-2 h-4 w-4"/>{t('vehicleVisitWorkspace.approval')}</Button>}
       {!entry?._claimOnly&&!closed&&!order&&canPrepare&&(!insurance||(!requirementsEnabled&&claim?.id)||['approved','paid'].includes(claim?.status))&&<Button variant="outline" disabled={operation.isPending} onClick={()=>operation.mutate('order')}><Wrench className="me-2 h-4 w-4"/>{t('vehicleVisitWorkspace.createOrder')}</Button>}
       {order&&!closed&&hasRole('admin','manager','supervisor','technician')&&order.status!=='delivered'&&<Button variant="outline" disabled={operation.isPending} onClick={()=>operation.mutate('status')}>{t('vehicleVisitWorkspace.repairStatus')}</Button>}
       {!hideDeliveryAction&&order&&(!requirementsEnabled||['completed','delivered'].includes(order.status))&&hasRole('admin','manager','supervisor')&&<Button variant="outline" disabled={operation.isPending} onClick={()=>operation.mutate('delivery')}>{t('vehicleVisitWorkspace.delivery')}</Button>}
       {claim&&['pending','approved'].includes(claim.status)&&manager&&<Button variant="outline" className="text-destructive hover:text-destructive" aria-expanded={cancelOpen} disabled={operation.isPending} onClick={()=>{setCancelOpen(!cancelOpen);setApprovalOpen(false);}}><XCircle className="me-2 h-4 w-4"/>{t('vehicleVisitWorkspace.cancelClaim')}</Button>}
       {operation.isPending&&<Loader2 role="status" aria-label={t('vehicleVisitWorkspace.loading')} className="h-5 w-5 animate-spin"/>}
     </div>
-    {approvalOpen&&claim?.status==='pending'&&<SupervisorClaimApproval claimId={claim.id} onApproved={()=>{setApprovalOpen(false);void onChanged();}}/>}
+    {approvalOpen&&canApprove&&claim?.status==='pending'&&<SupervisorClaimApproval claimId={claim.id} allowSupervisor={!manager} onApproved={()=>{setApprovalOpen(false);void onChanged();}}/>}
     {cancelOpen&&<form className="space-y-3 rounded-lg border border-destructive/30 p-3" onSubmit={e=>{e.preventDefault();if(!operation.isPending)operation.mutate('cancel');}}>
       <p className="text-sm text-muted-foreground">{t('vehicleVisitWorkspace.cancelHint')}</p>
       <label className="block space-y-2 text-sm">{t('vehicleVisitWorkspace.reason')}<Textarea required maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)} disabled={operation.isPending}/></label>

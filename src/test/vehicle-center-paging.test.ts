@@ -68,6 +68,20 @@ describe("canonical center custody classification", () => {
 });
 
 describe("bounded cloud paging contract", () => {
+  it("accepts the confirmed review-return exit from all-scope plate search without a copied work order", async () => {
+    const entry = {
+      ...base, vehicle_location: "مع العميل", work_order_id: null, converted_work_order_id: null,
+      vehicle: { tenant_id: base.tenant_id, plate_number: "52870", plate_letters: "ML" },
+    };
+    const deliveredReview = {
+      entry, workflow: { entry_id: entry.id, tenant_id: entry.tenant_id, vehicle_id: entry.vehicle_id, stage: "delivered" },
+      stage: "delivered", operationalStage: "delivered", reviewReason: null, hasFinalHandover: true,
+    };
+    mocks.rpc.mockResolvedValue({ data: response([deliveredReview]), error: null });
+    const result = await listVehicleVisitCenterPage({ tab: "all", filters: { plateDigits: "52870", plateLetters: "ML" } });
+    expect(result.items[0]).toMatchObject({ stage: "delivered", reviewReason: null, hasFinalHandover: true });
+    expect(result.tabs.delivered).toBe(1);
+  });
   it("sends every filter with a tenant-scoped bounded request, without an all-history fallback", async () => {
     mocks.rpc.mockResolvedValue({ data: response([raw()]), error: null });
     const filters = { search: "AB 123", from: "2026-11-01", to: "2026-11-04", status: "Received",
@@ -83,6 +97,37 @@ describe("bounded cloud paging contract", () => {
     mocks.rpc.mockResolvedValue({ data: result, error: null });
     expect((await listVehicleVisitCenterPage({ tab: "in_workshop", pageSize: 900 })).total).toBe(613);
     expect(mocks.rpc.mock.calls[0][1].p_page_size).toBe(100);
+  });
+  it("caps the recent-intakes page at ten while retaining the full active count", async () => {
+    mocks.rpc.mockResolvedValue({ data: { ...response([raw()], 17), pageSize: 10 }, error: null });
+    expect((await listVehicleVisitCenterPage({ tab: "active", pageSize: 30 })).total).toBe(17);
+    expect(mocks.rpc.mock.calls[0][1]).toMatchObject({ p_tab: "active", p_page_size: 10 });
+  });
+  it("rejects a claim-only row in the recent-intakes projection", async () => {
+    const claimOnly = projectClaimWithoutEntry({ id: "claim-1", tenant_id: "tenant-1", vehicle_id: "vehicle-1",
+      status: "pending", created_at: "2026-11-02T08:00:00Z", vehicle: { tenant_id: "tenant-1" }, customer: { tenant_id: "tenant-1" } }, null).entry;
+    const projected = raw({ ...claimOnly, tenant_id: "tenant-1" });
+    mocks.rpc.mockResolvedValue({ data: { ...response([projected]), pageSize: 10, entryCount: 0, claimOnlyCount: 1 }, error: null });
+    await expect(listVehicleVisitCenterPage({ tab: "active" })).rejects.toThrow("VEHICLE_CENTER_PROJECTION_MISMATCH");
+  });
+  it("uses both verified custody locations for overdue totals and reads", async () => {
+    const withCustomer = raw({ ...base, id: "entry-2", vehicle_location: "مع العميل" }, true);
+    const result = { ...response([raw(), withCustomer], 21), pageSize: 20 };
+    result.tabs.in_workshop = 14;
+    result.tabs.with_customer = 7;
+    mocks.rpc.mockResolvedValue({ data: result, error: null });
+
+    const page = await listVehicleVisitCenterPage({ tab: "overdue", pageSize: 20 });
+    expect(page.total).toBe(21);
+    expect(page.items.map(getVehicleCenterTab)).toEqual(["in_workshop", "with_customer"]);
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("vehicle_visit_center_page_v3", {
+      p_tenant_id: "tenant-1", p_tab: "overdue", p_page: 1, p_page_size: 20, p_filters: {},
+    });
+  });
+  it("rejects a delivered visit in the overdue response", async () => {
+    const delivered = raw({ ...base, vehicle_location: "مع العميل" }, false, null, true);
+    mocks.rpc.mockResolvedValue({ data: response([delivered]), error: null });
+    await expect(listVehicleVisitCenterPage({ tab: "overdue" })).rejects.toThrow("VEHICLE_CENTER_PROJECTION_MISMATCH");
   });
   it.each(["entry", "workflow", "claim", "work_order", "vehicle", "customer"])("rejects a wrong-tenant %s payload", async (field) => {
     const row = raw();

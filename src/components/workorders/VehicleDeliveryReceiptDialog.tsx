@@ -23,6 +23,7 @@ import {
   getDeliveredDateInputValue,
   getDeliveredTimeInputValue,
   combineDeliveryDateTime,
+  linkLegacyVehicleDeliveryReceiptDraft,
   listVehicleHandoverHistory,
   loadVehicleDeliveryReceiptDraft,
   saveVehicleDeliveryReceiptDraft,
@@ -36,9 +37,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { ShieldCheck } from "lucide-react";
 import type { WorkOrder } from "@/lib/workOrdersStore";
 import { cn } from "@/lib/utils";
+import { isAdminOrManager } from "@/lib/permissions";
 import { toast } from "sonner";
 import "@/lib/i18n/vehicleVisitWorkspace";
 import VehicleIntakeReceiptForOrder from "@/components/vehicle-entry/VehicleIntakeReceiptForOrder";
+import { resolveImageReferences } from "@/lib/vehicleMediaUrls";
 
 interface Props {
   open: boolean;
@@ -81,21 +84,31 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
   const [declarationEn, setDeclarationEn] = useState(deliveryDraft?.declarationEn || DEFAULT_HANDOVER_DECLARATION_EN);
   const [deliveryPhotoUrls, setDeliveryPhotoUrls] = useState<string[]>(deliveryDraft?.deliveryPhotoUrls || []);
   const [idPhoto, setIdPhoto] = useState<string | null>(deliveryDraft?.idPhotoDataUrl || null);
+  const [idPhotoDisplay, setIdPhotoDisplay] = useState("");
   const [signature, setSignature] = useState<string | null>(deliveryDraft?.signatureDataUrl || null);
   const [signatureMethod, setSignatureMethod] = useState<VehicleHandoverSignatureMethod>(deliveryDraft?.signatureMethod || "electronic");
   const [paperSignatureConfirmed, setPaperSignatureConfirmed] = useState(deliveryDraft?.paperSignatureConfirmed === true);
 
   const [pdfOpen, setPdfOpen] = useState(false);
-  const [html, setHtml] = useState("");
+  const [pdfDocument, setPdfDocument] = useState<{ html: string; title: string; fileName: string } | null>(null);
   const [loadingDraft, setLoadingDraft] = useState(true);
   const [draftLoadError,setDraftLoadError]=useState<string|null>(null);
   const [draftReadAttempt,setDraftReadAttempt]=useState(0);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [linkingDraft, setLinkingDraft] = useState(false);
+  const linkingRequest = useRef(false);
   const [finalizing, setFinalizing] = useState(false);
   const [history, setHistory] = useState<VehicleDeliveryReceiptDraft[]>([]);
-  const isReadOnly = recordStatus !== "draft";
+  const [selectedRecord, setSelectedRecord] = useState<VehicleDeliveryReceiptDraft | null>(null);
+  const requiresVisitLink = selectedRecord?.requiresVisitLink === true;
+  const isReadOnly = recordStatus !== "draft" || requiresVisitLink || linkingDraft;
+  const canLinkDraft = isAdminOrManager();
+  const en = (i18n.resolvedLanguage || i18n.language).startsWith("en");
+  const workOrderId = order.cloudId || order.id;
+  const frozen = recordStatus !== "draft" ? selectedRecord?.documentSnapshot : undefined;
 
   function applyDraft(draft?: VehicleDeliveryReceiptDraft | null) {
+    setSelectedRecord(draft || null);
     setCustodyReceiptId(draft?.custodyReceiptId || null);
     setLegacyReceiptReason(draft?.legacyReceiptReason || "");
     setWorkflowRequirementOverrideId(draft?.workflowRequirementOverrideId || null);
@@ -107,7 +120,7 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
     setDeliveryTime(getDeliveredTimeInputValue(draft?.deliveredAt || draft?.date));
     setReceiverType(draft?.receiverType || "customer");
     setReceiverName(draft?.receiverName || "");
-    setReceiverPhone(draft?.receiverPhone || order.phone || "");
+    setReceiverPhone(draft?.receiverPhone ?? (draft?.status && draft.status !== "draft" ? "" : order.phone || ""));
     setReceiverIdNumber(draft?.receiverIdNumber || "");
     setReceiverRelationship(draft?.receiverRelationship || "");
     setCustomerIdNumber(draft?.customerIdNumber || "");
@@ -133,8 +146,8 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
     setLoadingDraft(true);
     setDraftLoadError(null);
     void Promise.all([
-      loadVehicleDeliveryReceiptDraft({ id: order.id, orderNumber: order.displayNumber }),
-      listVehicleHandoverHistory({ id: order.id, orderNumber: order.displayNumber }),
+      loadVehicleDeliveryReceiptDraft({ id: workOrderId, orderNumber: order.displayNumber }),
+      listVehicleHandoverHistory({ id: workOrderId, orderNumber: order.displayNumber }),
     ])
       .then(([saved, savedHistory]) => {
         if (!active) return;
@@ -151,7 +164,7 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
         if (active) setLoadingDraft(false);
       });
     return () => { active = false; };
-  }, [open, order.id, order.displayNumber,draftReadAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, workOrderId, order.displayNumber,draftReadAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Pre-fill parts replaced from work order parts
   useEffect(() => {
@@ -199,11 +212,21 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
     setSignature(canvas.toDataURL("image/png"));
   }
   function clearSig() {
+    drawing.current = false;
+    setSignature(null);
     const canvas = sigCanvas.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d")!;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    setSignature(null);
+    canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function invalidateSignature() {
+    if (signature) clearSig();
+    if (paperSignatureConfirmed) setPaperSignatureConfirmed(false);
+  }
+
+  function updateSignedField(setter: (value: string) => void, value: string) {
+    invalidateSignature();
+    setter(value);
   }
 
   useEffect(() => {
@@ -217,43 +240,29 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     };
     image.src = signature;
-  }, [open, signature,loadingDraft]);
+    return () => { image.onload = null; };
+  }, [open, recordId, signature, loadingDraft]);
+
+  useEffect(() => {
+    let active = true;
+    setIdPhotoDisplay("");
+    if (open && idPhoto) {
+      void resolveImageReferences([idPhoto], "insurance-docs").then(([url]) => {
+        if (active) setIdPhotoDisplay(url || "");
+      }).catch(() => {
+        if (active) setIdPhotoDisplay("");
+      });
+    }
+    return () => { active = false; };
+  }, [open, idPhoto]);
 
   async function handleIdPhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     const { fileToWebpDataUrl } = await import("@/lib/imageToWebp");
-    setIdPhoto(await fileToWebpDataUrl(file));
-  }
-
-  function buildHtml() {
-    return getVehicleDeliveryReceiptHtml(buildDeliveryReceiptData(order, {
-      workflowRequirementOverrideId,
-      date,
-      recordId,
-      receiptNumber,
-      status: recordStatus,
-      receiverType,
-      customerIdNumber,
-      receiverName,
-      receiverPhone,
-      receiverIdNumber,
-      receiverRelationship,
-      mileageOut,
-      vehicleCondition,
-      workshopRepresentative,
-      workSummary,
-      partsReplaced,
-      warrantyNotes,
-      satisfactionNotes,
-      declarationAr,
-      declarationEn,
-      deliveryPhotoUrls,
-      signatureDataUrl: signature,
-      signatureMethod,
-      paperSignatureConfirmed,
-      idPhotoDataUrl: idPhoto,
-    }));
+    const dataUrl = await fileToWebpDataUrl(file);
+    invalidateSignature();
+    setIdPhoto(dataUrl);
   }
 
   function currentDraft(): VehicleDeliveryReceiptDraft {
@@ -262,6 +271,8 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
       legacyReceiptReason,
       workflowRequirementOverrideId,
       recordId,
+      visitId: selectedRecord?.visitId,
+      reviewReturnId: selectedRecord?.reviewReturnId,
       receiptNumber,
       status: recordStatus,
       date,
@@ -289,31 +300,49 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
     };
   }
 
-  async function handleSave(showSuccess = true): Promise<boolean> {
-    if(loadingDraft||draftLoadError)return false;
+  async function handleLinkDraft() {
+    if (!canLinkDraft || !requiresVisitLink || !selectedRecord || linkingRequest.current) return;
+    linkingRequest.current = true;
+    setLinkingDraft(true);
+    try {
+      const linked = await linkLegacyVehicleDeliveryReceiptDraft(
+        { id: workOrderId, orderNumber: order.displayNumber }, selectedRecord,
+      );
+      applyDraft(linked);
+      toast.success(en ? "Draft linked. Review the delivery details before completing the handover." : "تم ربط المسودة. راجع بيانات التسليم قبل اعتماد المحضر.");
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : (en ? "Could not link the saved draft." : "تعذّر ربط المسودة المحفوظة."));
+    } finally {
+      linkingRequest.current = false;
+      setLinkingDraft(false);
+    }
+  }
+
+  async function handleSave(showSuccess = true): Promise<VehicleDeliveryReceiptDraft | null> {
+    if (loadingDraft || draftLoadError || savingDraft || finalizing || requiresVisitLink || linkingDraft) return null;
     if (isReadOnly) {
       if (showSuccess) toast.info("المستند نهائي ومحفوظ للقراءة فقط");
-      return true;
+      return selectedRecord;
     }
     setSavingDraft(true);
     try {
       const saved = await saveVehicleDeliveryReceiptDraft(
-        { id: order.id, orderNumber: order.displayNumber },
+        { id: workOrderId, orderNumber: order.displayNumber },
         currentDraft(),
       );
       applyDraft(saved);
       if (showSuccess) toast.success("تم حفظ مسودة خروج وتسليم المركبة");
-      return true;
+      return saved;
     } catch (error: any) {
       toast.error(error?.message || "فشل حفظ بيانات إقرار استلام السيارة");
-      return false;
+      return null;
     } finally {
       setSavingDraft(false);
     }
   }
 
   async function handleFinalize() {
-    if(loadingDraft||draftLoadError)return;
+    if (loadingDraft || draftLoadError || savingDraft || finalizing || isReadOnly) return;
     if (requirementsEnabled && !receiverName.trim()) {
       toast.error("اسم المستلم مطلوب قبل اعتماد التسليم");
       return;
@@ -329,7 +358,7 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
     setFinalizing(true);
     try {
       const finalized = await finalizeVehicleDeliveryReceipt(
-        { id: order.id, orderNumber: order.displayNumber },
+        { id: workOrderId, orderNumber: order.displayNumber },
         currentDraft(),
       );
       applyDraft(finalized);
@@ -345,9 +374,31 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
   }
 
   async function handlePreview() {
-    if (!(await handleSave(false))) return;
-    setHtml(buildHtml());
-    setPdfOpen(true);
+    const saved = requiresVisitLink ? selectedRecord : await handleSave(false);
+    if (!saved) return;
+    const language = (i18n.resolvedLanguage || i18n.language).startsWith("en") ? "en" : "ar";
+    const data = buildDeliveryReceiptData(order, saved);
+    try {
+      const photoRefs = data.deliveryPhotoUrls || [];
+      const refs = data.idPhotoDataUrl ? [...photoRefs, data.idPhotoDataUrl] : photoRefs;
+      const urls = await resolveImageReferences(refs, "insurance-docs");
+      if (urls.some((url) => !url)) {
+        toast.warning(language === "en" ? "Some attached files could not be displayed." : "تعذر عرض بعض المرفقات.");
+      }
+      const html = getVehicleDeliveryReceiptHtml({
+        ...data,
+        deliveryPhotoUrls: urls.slice(0, photoRefs.length).filter(Boolean),
+        idPhotoDataUrl: data.idPhotoDataUrl ? urls.at(-1) || undefined : undefined,
+      }, language);
+      setPdfDocument({
+        html,
+        title: `${language === "en" ? "Vehicle handover" : "خروج وتسليم المركبة"} ${data.plateNumber}`,
+        fileName: `vehicle-handover-${saved.receiptNumber || data.workOrderNumber || "draft"}-${data.date}`,
+      });
+      setPdfOpen(true);
+    } catch {
+      toast.error(language === "en" ? "The handover preview could not load the attachments." : "تعذر تحميل المرفقات في معاينة محضر التسليم.");
+    }
   }
 
   /**
@@ -401,8 +452,20 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
           </HeaderComponent>
 
           <div className={cn("space-y-4 py-2 pr-1", standalone ? "px-5 py-5" : "max-h-[70vh] overflow-y-auto")}>
+            {requiresVisitLink && (
+              <div role="status" className="space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm">
+                <p>{en
+                  ? "A saved handover draft matches this work order. A manager can link it to the current visit while preserving its details and signature."
+                  : "توجد مسودة محضر تسليم محفوظة لهذا الأمر. يمكن للمدير ربطها بالزيارة الحالية مع حفظ بياناتها وتوقيعها."}</p>
+                {canLinkDraft && (
+                  <Button type="button" variant="outline" disabled={linkingDraft} onClick={() => void handleLinkDraft()}>
+                    {linkingDraft ? (en ? "Linking…" : "جارٍ الربط…") : (en ? "Link draft to visit" : "ربط المسودة بالزيارة")}
+                  </Button>
+                )}
+              </div>
+            )}
             {(!requirementsEnabled || workflowRequirementOverrideId) && <p role="status" className="rounded border border-warning/40 p-3 text-sm">{i18n.language.startsWith("en") ? "Documented workflow exception. Unrecorded fields and signatures stay blank; a selected receipt must still be valid for this visit." : "استثناء سير عمل موثق. تبقى الحقول والتواقيع غير المسجلة فارغة؛ وأي وصل تختاره يجب أن يكون صالحًا لنفس الزيارة."}</p>}
-            {!loadingDraft && !draftLoadError && <VehicleIntakeReceiptForOrder orderId={order.cloudId || order.id} orderNumber={order.displayNumber} receiptId={custodyReceiptId} legacyReason={legacyReceiptReason} workflowRequirementOverrideId={workflowRequirementOverrideId} readOnly={isReadOnly} onChange={(id, reason) => { setCustodyReceiptId(id); setLegacyReceiptReason(reason); }} />}
+            {!loadingDraft && !draftLoadError && <VehicleIntakeReceiptForOrder orderId={workOrderId} orderNumber={order.displayNumber} recordVisitId={isReadOnly ? selectedRecord?.visitId : undefined} receiptId={custodyReceiptId} legacyReason={legacyReceiptReason} workflowRequirementOverrideId={workflowRequirementOverrideId} readOnly={isReadOnly} onChange={(id, reason) => { invalidateSignature(); setCustodyReceiptId(id); setLegacyReceiptReason(reason); }} />}
             {loadingDraft && (
               <div className="flex items-center justify-center gap-2 rounded-md border border-border bg-muted/40 p-2 text-xs text-muted-foreground">
                 <Loader2 size={14} className="animate-spin" /> تحميل بيانات الإقرار المحفوظة…
@@ -422,6 +485,7 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
                   {history.map((item) => (
                     <Button key={item.recordId || item.receiptNumber} type="button" size="sm" variant={item.recordId === recordId ? "default" : "outline"} onClick={() => applyDraft(item)}>
                       {item.receiptNumber || "مستند سابق"} · {item.status === "cancelled" ? "ملغي" : "نهائي"}
+                      {item.reviewReturnId && (i18n.language.startsWith("en") ? " · Review visit" : " · زيارة مراجعة")}
                     </Button>
                   ))}
                 </div>
@@ -430,28 +494,29 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
             )}
             {/* Header summary */}
             <div className="bg-success/5 border border-success/30 rounded-lg p-3 text-xs space-y-1">
-              <div><strong>أمر العمل:</strong> {orderDisplay}</div>
-              <div><strong>العميل:</strong> {order.customer} — {order.phone}</div>
-              <div><strong>المركبة:</strong> {order.vehicleType} {order.model} {order.year} · {order.plate}</div>
+              <div><strong>أمر العمل:</strong> {frozen ? frozen.workOrderNumber || "—" : orderDisplay}</div>
+              <div><strong>العميل:</strong> {frozen ? frozen.customerName || "—" : order.customer} — {frozen ? frozen.customerPhone : order.phone}</div>
+              <div><strong>المركبة:</strong> {frozen ? frozen.vehicleType : order.vehicleType} {frozen ? frozen.model : order.model} {frozen ? frozen.year : order.year} · {frozen ? frozen.plateNumber || "—" : order.plate}</div>
               {receiptNumber && <div><strong>رقم مستند التسليم:</strong> <span dir="ltr" className="font-mono">{receiptNumber}</span></div>}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <Label className="text-xs">تاريخ التسليم</Label>
-                <Input disabled={isReadOnly} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+                <Input disabled={isReadOnly} type="date" value={date} onChange={(e) => updateSignedField(setDate, e.target.value)} />
               </div>
               <div className="space-y-1">
                 <Label htmlFor="vehicle-handover-delivery-time" className="text-xs">{t("vehicleHandoverLinks.deliveryTime")}</Label>
-                <Input id="vehicle-handover-delivery-time" disabled={isReadOnly} type="time" step="1" value={deliveryTime} onChange={(e) => setDeliveryTime(e.target.value)} />
+                <Input id="vehicle-handover-delivery-time" disabled={isReadOnly} type="time" step="1" value={deliveryTime} onChange={(e) => updateSignedField(setDeliveryTime, e.target.value)} />
               </div>
               <div>
                 <Label className="text-xs">قراءة العداد عند الخروج</Label>
-                <Input disabled={isReadOnly} value={mileageOut} onChange={(e) => setMileageOut(e.target.value)} placeholder="مثال: 45,500 كم" />
+                <Input disabled={isReadOnly} value={mileageOut} onChange={(e) => updateSignedField(setMileageOut, e.target.value)} placeholder="مثال: 45,500 كم" />
               </div>
               <div>
                 <Label className="text-xs">صفة المستلم</Label>
                 <Select disabled={isReadOnly} value={receiverType} onValueChange={(value) => {
+                  invalidateSignature();
                   const next = value as VehicleHandoverRecipientType;
                   setReceiverType(next);
                   if (next === "customer" || next === "owner") {
@@ -473,50 +538,50 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
               </div>
               <div>
                 <Label className="text-xs">اسم المستلم *</Label>
-                <Input disabled={isReadOnly} value={receiverName} onChange={(e) => setReceiverName(e.target.value)} placeholder={order.customer} />
+                <Input disabled={isReadOnly} value={receiverName} onChange={(e) => updateSignedField(setReceiverName, e.target.value)} placeholder={order.customer} />
               </div>
               <div>
                 <Label className="text-xs">رقم هاتف المستلم</Label>
-                <Input disabled={isReadOnly} dir="ltr" value={receiverPhone} onChange={(e) => setReceiverPhone(e.target.value)} />
+                <Input disabled={isReadOnly} dir="ltr" value={receiverPhone} onChange={(e) => updateSignedField(setReceiverPhone, e.target.value)} />
               </div>
               <div>
                 <Label className="text-xs">رقم هوية المستلم</Label>
-                <Input disabled={isReadOnly} value={receiverIdNumber} onChange={(e) => setReceiverIdNumber(e.target.value)} />
+                <Input disabled={isReadOnly} value={receiverIdNumber} onChange={(e) => updateSignedField(setReceiverIdNumber, e.target.value)} />
               </div>
               <div>
                 <Label className="text-xs">العلاقة أو الصفة</Label>
-                <Input disabled={isReadOnly} value={receiverRelationship} onChange={(e) => setReceiverRelationship(e.target.value)} />
+                <Input disabled={isReadOnly} value={receiverRelationship} onChange={(e) => updateSignedField(setReceiverRelationship, e.target.value)} />
               </div>
               <div>
                 <Label className="text-xs">موظف الورشة المسؤول عن الخروج</Label>
-                <Input disabled={isReadOnly} value={workshopRepresentative} onChange={(e) => setWorkshopRepresentative(e.target.value)} />
+                <Input disabled={isReadOnly} value={workshopRepresentative} onChange={(e) => updateSignedField(setWorkshopRepresentative, e.target.value)} />
               </div>
               <div className="md:col-span-2">
                 <Label className="text-xs">حالة المركبة عند الخروج</Label>
-                <Input disabled={isReadOnly} value={vehicleCondition} onChange={(e) => setVehicleCondition(e.target.value)} />
+                <Input disabled={isReadOnly} value={vehicleCondition} onChange={(e) => updateSignedField(setVehicleCondition, e.target.value)} />
               </div>
             </div>
 
             <div>
               <Label className="text-xs">ملخص الأعمال المنفذة</Label>
-              <Textarea disabled={isReadOnly} rows={3} value={workSummary} onChange={(e) => setWorkSummary(e.target.value)} />
+              <Textarea disabled={isReadOnly} rows={3} value={workSummary} onChange={(e) => updateSignedField(setWorkSummary, e.target.value)} />
             </div>
             <div>
               <Label className="text-xs">القطع المستبدلة</Label>
-              <Textarea disabled={isReadOnly} rows={3} value={partsReplaced} onChange={(e) => setPartsReplaced(e.target.value)} />
+              <Textarea disabled={isReadOnly} rows={3} value={partsReplaced} onChange={(e) => updateSignedField(setPartsReplaced, e.target.value)} />
             </div>
             <div>
               <Label className="text-xs">شروط الضمان والملاحظات</Label>
-              <Textarea disabled={isReadOnly} rows={2} value={warrantyNotes} onChange={(e) => setWarrantyNotes(e.target.value)} />
+              <Textarea disabled={isReadOnly} rows={2} value={warrantyNotes} onChange={(e) => updateSignedField(setWarrantyNotes, e.target.value)} />
             </div>
             <div>
               <Label className="text-xs">ملاحظات العميل عن الرضا (اختياري)</Label>
-              <Textarea disabled={isReadOnly} rows={2} value={satisfactionNotes} onChange={(e) => setSatisfactionNotes(e.target.value)} />
+              <Textarea disabled={isReadOnly} rows={2} value={satisfactionNotes} onChange={(e) => updateSignedField(setSatisfactionNotes, e.target.value)} />
             </div>
 
             <div className="grid gap-3 rounded-lg border border-border p-3">
-              <div><Label className="text-xs">نص الإقرار بالعربية</Label><Textarea disabled={isReadOnly} rows={3} value={declarationAr} onChange={(e) => setDeclarationAr(e.target.value)} /></div>
-              <div><Label className="text-xs">Declaration in English</Label><Textarea disabled={isReadOnly} dir="ltr" rows={3} value={declarationEn} onChange={(e) => setDeclarationEn(e.target.value)} /></div>
+              <div><Label className="text-xs">نص الإقرار بالعربية</Label><Textarea disabled={isReadOnly} rows={3} value={declarationAr} onChange={(e) => updateSignedField(setDeclarationAr, e.target.value)} /></div>
+              <div><Label className="text-xs">Declaration in English</Label><Textarea disabled={isReadOnly} dir="ltr" rows={3} value={declarationEn} onChange={(e) => updateSignedField(setDeclarationEn, e.target.value)} /></div>
             </div>
 
             <div>
@@ -524,8 +589,9 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
               <Input disabled={isReadOnly} type="file" accept="image/*" capture="environment" onChange={handleIdPhoto} />
               {idPhoto && (
                 <div className="mt-2 relative inline-block">
-                  <img src={idPhoto} alt="id" className="max-h-32 rounded border border-border" />
-                  <Button disabled={isReadOnly} size="icon" variant="destructive" className="absolute -top-2 -left-2 h-6 w-6" onClick={() => setIdPhoto(null)}>
+                  {idPhotoDisplay ? <img src={idPhotoDisplay} alt="id" className="max-h-32 rounded border border-border" />
+                    : <p className="text-xs text-muted-foreground">{i18n.language.startsWith("en") ? "Recipient ID attachment" : "مرفق هوية المستلم"}</p>}
+                  <Button disabled={isReadOnly} size="icon" variant="destructive" className="absolute -top-2 -left-2 h-6 w-6" onClick={() => { invalidateSignature(); setIdPhoto(null); }}>
                     <Trash2 size={12} />
                   </Button>
                 </div>
@@ -563,6 +629,7 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
                 </Button>
               </div>
               <canvas
+                key={recordId || "new-handover"}
                 ref={sigCanvas}
                 aria-disabled={isReadOnly}
                 width={600}
@@ -657,9 +724,9 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
       <PdfPreviewDialog
         open={pdfOpen}
         onOpenChange={setPdfOpen}
-        htmlContent={html}
-        title={`خروج وتسليم المركبة ${order.plate}`}
-        fileName={`vehicle-handover-${receiptNumber || orderDisplay}-${date}`}
+        htmlContent={pdfDocument?.html || ""}
+        title={pdfDocument?.title || ""}
+        fileName={pdfDocument?.fileName || "vehicle-handover"}
       />
     </>
   );

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
+import {verifySignedInsuranceVisitCycle} from './verify-signed-insurance-visit-cycle.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const {PGlite}=await import(pathToFileURL(path.join(root,'output/workflow-requirements-db-runtime/node_modules/@electric-sql/pglite/dist/index.js')).href);
@@ -45,8 +46,8 @@ async function policy(enabled){
 async function fixture(n,{claimStatus='pending',orderStatus='received',recipient='',signature=null,receipt=false}={}){
  await db.exec("reset role;select set_config('app.vehicle_visit_manual_transition','on',false)");
  const ids={entry:id(n),vehicle:id(n+1000),customer:id(n+2000),claim:id(n+3000),order:id(n+4000),handover:id(n+5000),signature:id(n+6000),revision:id(n+7000),receipt:id(n+8000)};
- await db.query('insert into public.vehicles(id) values($1)',[ids.vehicle]);
- await db.query('insert into public.customers(id) values($1)',[ids.customer]);
+ await db.query("insert into public.vehicles(id,tenant_id,brand,model,plate_number,plate_letters) values($1,$2,'Test brand','Test model','2026','QA')",[ids.vehicle,id(101)]);
+ await db.query("insert into public.customers(id,tenant_id,name,phone) values($1,$2,'Original customer','5550100')",[ids.customer,id(101)]);
  await db.query(`insert into public.vehicle_entries(id,tenant_id,vehicle_id,customer_id,entry_number,insurance_claim_id,work_order_id)
   values($1,$2,$3,$4,$5,$6,$7)`,[ids.entry,id(101),ids.vehicle,ids.customer,`ENT-${n}`,ids.claim,ids.order]);
  await db.query(`insert into public.insurance_claims(id,tenant_id,vehicle_id,customer_id,vehicle_entry_id,status,claim_number)
@@ -74,10 +75,11 @@ try{
   create table public.tenants(id uuid primary key);
   create table public.profiles(user_id uuid primary key,tenant_id uuid,role public.app_role,account_status text,disabled_at timestamptz,full_name text);
   create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
-  create function public.get_user_tenant_id() returns uuid language sql stable security definer as $$select tenant_id from public.profiles where user_id=auth.uid()$$;
-  create function public.get_user_role() returns public.app_role language sql stable security definer as $$select role from public.profiles where user_id=auth.uid()$$;
+  create function public.get_user_tenant_id() returns uuid language sql stable security definer as $$select tenant_id from public.profiles where user_id=auth.uid() and account_status='active' and disabled_at is null$$;
+  create function public.get_user_role() returns public.app_role language sql stable security definer as $$select role from public.profiles where user_id=auth.uid() and account_status='active' and disabled_at is null$$;
   create table public.tenant_settings(tenant_id uuid,key text,value jsonb);
-  create table public.vehicles(id uuid primary key);create table public.customers(id uuid primary key);
+  create table public.vehicles(id uuid primary key,tenant_id uuid,brand text,vehicle_type text,model text,year integer,plate_number text,plate_letters text,vin text,vin_number text,color text);
+  create table public.customers(id uuid primary key,tenant_id uuid,name text,phone text);
   create table public.vehicle_entries(id uuid primary key,tenant_id uuid,vehicle_id uuid,customer_id uuid,entry_number text,
    status text not null default 'Received',deleted_at timestamptz,arrival_date date default (current_date-2),arrival_time time default '09:00',
    intake_revision integer not null default 1,custody_receipt_required boolean not null default true,
@@ -90,6 +92,7 @@ try{
    vehicle_location_note text,vehicle_location_section text,vehicle_location_bay text,vehicle_location_updated_at timestamptz,vehicle_location_updated_by uuid,updated_at timestamptz default now());
   create table public.job_orders(id uuid primary key,tenant_id uuid,vehicle_id uuid,customer_id uuid,vehicle_entry_id uuid,claim_id uuid,order_number text,
    work_order_type text,status text,deleted_at timestamptz,parent_work_order_id uuid,visit_number integer,work_started_at timestamptz,work_completed_at timestamptz,vehicle_delivered_at timestamptz,
+   description text,diagnosis text,parts_needed jsonb,
    vehicle_presence_status text default 'in_workshop',vehicle_location_note text,vehicle_location_section text,vehicle_location_bay text,updated_at timestamptz default now());
   create table public.claim_work_order_operations(id uuid,tenant_id uuid,work_order_id uuid,claim_id uuid,vehicle_delivered_at timestamptz,vehicle_presence_status text,
    operational_status text,repair_stage text,vehicle_location_note text,vehicle_location_section text,vehicle_location_bay text,vehicle_location_updated_at timestamptz,
@@ -104,9 +107,10 @@ try{
   alter table public.profiles enable row level security;
   create policy profiles_own_read on public.profiles for select to authenticated using(user_id=auth.uid());
   insert into public.tenants values('${id(101)}'),('${id(102)}');
-  insert into auth.users values('${id(1)}'),('${id(2)}'),('${id(3)}'),('${id(4)}');
+  insert into auth.users values('${id(1)}'),('${id(2)}'),('${id(3)}'),('${id(4)}'),('${id(5)}'),('${id(6)}'),('${id(7)}');
   insert into public.profiles values('${id(1)}','${id(101)}','admin','active',null,'Admin A'),
-   ('${id(2)}','${id(102)}','admin','active',null,'Admin B'),('${id(3)}','${id(101)}','technician','active',null,'Tech A'),('${id(4)}','${id(101)}','admin','disabled',now(),'Disabled A');
+   ('${id(2)}','${id(102)}','admin','active',null,'Admin B'),('${id(3)}','${id(101)}','technician','active',null,'Tech A'),('${id(4)}','${id(101)}','admin','disabled',now(),'Disabled A'),
+   ('${id(5)}','${id(101)}','supervisor','active',null,'Supervisor A'),('${id(6)}','${id(102)}','supervisor','active',null,'Supervisor B'),('${id(7)}','${id(101)}','supervisor','disabled',now(),'Disabled supervisor');
  `);
  for(const name of ['public.vehicle_handover_sequences','public.vehicle_handover_records']) await db.exec(tableDDL(sources.core,name));
  await db.exec('alter table public.vehicle_handover_records add column review_return_id uuid references public.vehicle_review_returns(id)');
@@ -121,6 +125,7 @@ try{
   create unique index vehicle_handover_one_final_per_review on public.vehicle_handover_records(tenant_id,review_return_id) where status='finalized' and review_return_id is not null;`);
  await db.exec('set check_function_bodies=false');
  for(const [source,names] of [
+  [sources.core,['public.cancel_vehicle_handover']],
   [sources.workflow,['public.vehicle_visit_stage_rank','public.vehicle_visit_has_conflicting_entry','public.vehicle_visit_source_changed']],
   [sources.receipt,['app_private.custody_can','app_private.custody_immutable','app_private.custody_consume_at_delivery']],
   [sources.review,['app_private.review_visit_context','app_private.bind_vehicle_handover_visit','app_private.guard_review_handover_relation','public.finalize_vehicle_handover','public.guard_vehicle_handover_immutability','public.vehicle_visit_evidence_stage','public.vehicle_intake_receipt_document']],
@@ -154,24 +159,55 @@ try{
  await db.exec('set check_function_bodies=true');
  await db.exec(await read('20261123140431_workflow_requirement_policy.sql'));
  await check('migration435 applies to actual baseline finalizer and latest manager function bodies',()=>read('20261123140435_workflow_requirement_lifecycle_gates.sql').then(sql=>db.exec(sql)));
+ await check('readiness/snapshot migration applies with existing binding and receipt guards',()=>read('20261129130612_enforce_vehicle_handover_readiness_and_snapshot.sql').then(sql=>db.exec(sql)));
  await db.exec(`create trigger trg_vehicle_visit_delivery_guard before update of stage on public.vehicle_visit_workflows for each row execute function public.vehicle_visit_delivery_guard();
   grant select on all tables in schema public to authenticated;
   grant insert,update on public.vehicle_handover_records to authenticated;
   revoke all on function app_private.custody_guard_exit_projection(),app_private.workflow_handover_exception(uuid,uuid) from public,anon,authenticated,service_role;
-  grant execute on function public.finalize_vehicle_handover(uuid),public.advance_vehicle_visit(uuid,integer,text,timestamptz,text,text,uuid,jsonb),public.deliver_vehicle_review_visit(uuid,uuid,uuid,text,text,text,timestamptz),public.deliver_vehicle_review_visit(uuid,uuid,uuid,text,text,text),public.vehicle_intake_receipt_document(uuid) to authenticated;
+  grant execute on function public.finalize_vehicle_handover(uuid),public.cancel_vehicle_handover(uuid,text),public.advance_vehicle_visit(uuid,integer,text,timestamptz,text,text,uuid,jsonb),public.deliver_vehicle_review_visit(uuid,uuid,uuid,text,text,text,timestamptz),public.deliver_vehicle_review_visit(uuid,uuid,uuid,text,text,text),public.vehicle_intake_receipt_document(uuid) to authenticated;
  `);
  await actor();
  const blank=await fixture(201);
  await check('strict finalization rejects missing actual recipient without allocating delivery or audit',()=>fails('select public.finalize_vehicle_handover($1)',[blank.handover],/VEHICLE_HANDOVER_RECIPIENT_REQUIRED/));
  const noSignature=await fixture(202,{recipient:'Actual recipient'});
  await check('strict finalization rejects missing electronic or paper evidence',()=>fails('select public.finalize_vehicle_handover($1)',[noSignature.handover],/VEHICLE_HANDOVER_PAPER_EVIDENCE_REQUIRED/));
- const noReceipt=await fixture(203,{recipient:'Actual recipient',signature:'data:image/png;base64,TkVX'});
+ const noReceipt=await fixture(203,{claimStatus:'approved',orderStatus:'completed',recipient:'Actual recipient',signature:'data:image/png;base64,TkVX'});
+ await db.exec('reset role');
+ await db.query("update public.vehicle_visit_workflows set stage='ready' where entry_id=$1",[noReceipt.entry]);
+ await actor();
  await check('strict finalization rejects a missing visit receipt and rolls back number allocation',async()=>{
   await fails('select public.finalize_vehicle_handover($1)',[noReceipt.handover],/CUSTODY_RECEIPT_REQUIRED/);
   assert.equal(await value('select count(*)::integer as value from public.vehicle_handover_sequences'),0);
  });
  await check('strict stage advance rejects an unapproved insurance claim',()=>fails('select public.advance_vehicle_visit($1,0,$2,now(),null,null,null,\'{}\'::jsonb)',[blank.entry,'approved'],/VEHICLE_VISIT_CLAIM_APPROVAL_REQUIRED/));
+ const supervisorApproved=await fixture(210,{claimStatus:'approved'});
+ const supervisorCash=await fixture(211);
+ await db.exec('reset role');
+ await db.query('update public.vehicle_entries set insurance_claim_id=null where id=$1',[supervisorCash.entry]);
+ await db.query("update public.job_orders set claim_id=null,work_order_type='cash' where id=$1",[supervisorCash.order]);
+ const advanceApproval = "select to_jsonb(public.advance_vehicle_visit($1,0,'approved',now(),null,null,null,'{\"customer_approved\":true}'::jsonb)) as value";
+ const grantBefore = await value("select proacl::text as value from pg_proc where oid='public.advance_vehicle_visit(uuid,integer,text,timestamptz,text,text,uuid,jsonb)'::regprocedure");
+ await db.exec(await read('20261205120724_supervisor_insurance_visit_approval.sql'));
+ await check('supervisor can confirm a linked approved insurance visit, with the existing RPC grants and actor audit',async()=>{
+  assert.equal(await value("select proacl::text as value from pg_proc where oid='public.advance_vehicle_visit(uuid,integer,text,timestamptz,text,text,uuid,jsonb)'::regprocedure"),grantBefore);
+  await actor(5);
+  const saved=await value(advanceApproval,[supervisorApproved.entry]);
+  assert.equal(saved.stage,'approved');assert.equal(saved.changed_by,id(5));
+  assert.equal(await value('select recorded_by as value from public.vehicle_visit_transitions where entry_id=$1 and to_stage=\'approved\'',[supervisorApproved.entry]),id(5));
+  assert.equal(await value('select status as value from public.insurance_claims where id=$1',[supervisorApproved.claim]),'approved');
+  assert.equal(await value('select status as value from public.job_orders where id=$1',[supervisorApproved.order]),'received');
+ });
+ await check('supervisor approval rejects pending claims, cash, other tenants and disabled profiles',async()=>{
+  await fails(advanceApproval,[blank.entry],/VEHICLE_VISIT_CLAIM_APPROVAL_REQUIRED/);
+  await fails(advanceApproval,[supervisorCash.entry],/VEHICLE_VISIT_APPROVAL_PERMISSION_DENIED/);
+  await actor(6);await fails(advanceApproval,[blank.entry],/VEHICLE_VISIT_NOT_FOUND/);
+  await actor(7);await fails(advanceApproval,[blank.entry],/VEHICLE_VISIT_PERMISSION_DENIED/);
+  await actor();
+ });
  await policy(false);
+ await check('relaxed workflow still requires genuine claim approval for a supervisor',async()=>{
+  await actor(5);await fails(advanceApproval,[blank.entry],/VEHICLE_VISIT_CLAIM_APPROVAL_REQUIRED/);await actor();
+ });
  let blankFinal;
  await check('disabled policy finalizes without inventing recipient, signature, paper confirmation or receipt',async()=>{
   blankFinal=await value('select to_jsonb(public.finalize_vehicle_handover($1)) as value',[blank.handover]);
@@ -245,11 +281,46 @@ try{
   await db.query("update public.insurance_claims set status='cancelled' where id=$1",[advance.claim]);
   assert.equal(await value('select stage as value from public.vehicle_visit_workflows where entry_id=$1',[advance.entry]),'cancelled');await actor();
  });
- const normal=await fixture(207,{recipient:'Signed recipient',signature:'data:image/png;base64,TkVX',receipt:true});
+ const normal=await fixture(207,{claimStatus:'approved',orderStatus:'completed',recipient:'Signed recipient',signature:'data:image/png;base64,TkVX',receipt:true});
+ await check('ordinary handover cannot finalize before a tracked visit is ready, even with all evidence',async()=>{
+  await fails('select public.finalize_vehicle_handover($1)',[normal.handover],/VEHICLE_HANDOVER_NOT_READY/);
+  assert.equal(await value('select status as value from public.vehicle_handover_records where id=$1',[normal.handover]),'draft');
+  assert.equal(await value('select status as value from public.vehicle_entry_custody_receipts where id=$1',[normal.receipt]),'issued');
+ });
+ await db.exec('reset role');
+ await db.query("update public.vehicle_visit_workflows set stage='ready' where entry_id=$1",[normal.entry]);
+ await db.query("update public.job_orders set diagnosis='Frozen diagnosis',parts_needed='[{\"name\":\"Wheel\",\"quantity\":2}]'::jsonb where id=$1",[normal.order]);
+ await actor();
+ let normalFinal;
  await check('normal signed delivery with a valid receipt still succeeds when requirements are enabled',async()=>{
   const record=await value('select to_jsonb(public.finalize_vehicle_handover($1)) as value',[normal.handover]);assert.equal(record.status,'finalized');
   assert.equal(record.snapshot_json.workflowRequirementOverrideId,undefined);assert.equal(record.signature_data_url,'data:image/png;base64,TkVX');
   assert.equal(await value('select status as value from public.vehicle_entry_custody_receipts where id=$1',[normal.receipt]),'used');
+  normalFinal=record;
+ });
+ await check('final delivery freezes selected customer, vehicle and work details across later record updates',async()=>{
+  const snapshot=normalFinal.snapshot_json.documentSnapshot;
+  assert.equal(snapshot.version,1);
+  assert.equal(snapshot.customerName,'Original customer');
+  assert.equal(snapshot.plateNumber,'2026 / QA');
+  assert.equal(snapshot.workSummary,'Frozen diagnosis');
+  assert.equal(snapshot.partsReplaced,'• Wheel ×2');
+  await db.exec('reset role');
+  await db.query("update public.customers set name='Later customer' where id=$1",[normal.customer]);
+  await db.query("update public.vehicles set plate_number='9999' where id=$1",[normal.vehicle]);
+  await db.query("update public.job_orders set diagnosis='Later diagnosis' where id=$1",[normal.order]);
+  await actor();
+  const retry=await value('select to_jsonb(public.finalize_vehicle_handover($1)) as value',[normal.handover]);
+  assert.deepEqual(retry.snapshot_json.documentSnapshot,snapshot);
+  assert.equal(retry.signature_data_url,normalFinal.signature_data_url);
+ });
+ await check('the original signed handover stays finalized when a review visit refers to it',async()=>{
+  await db.exec('reset role');
+  await db.query('insert into public.vehicle_review_returns(id,tenant_id,source_entry_id,source_handover_id,return_entry_id) values($1,$2,$3,$4,$5)',[id(997),id(101),normal.entry,normal.handover,id(998)]);
+  await actor();
+  await fails('select public.cancel_vehicle_handover($1,$2)',[normal.handover,'Documented correction'],/VEHICLE_HANDOVER_HAS_REVIEW/);
+  assert.equal(await value('select status as value from public.vehicle_handover_records where id=$1',[normal.handover]),'finalized');
+  assert.equal(await value('select status as value from public.job_orders where id=$1',[normal.order]),'delivered');
  });
  await policy(false);
  const stale=await fixture(208,{receipt:true});
@@ -276,6 +347,8 @@ try{
  await db.exec('reset role');
  await db.query(`insert into public.vehicle_entries(id,tenant_id,vehicle_id,customer_id,entry_number,arrival_date,arrival_time)
   select $1,tenant_id,vehicle_id,customer_id,'REVIEW-TEST',(delivered_at at time zone 'Asia/Muscat')::date,(delivered_at at time zone 'Asia/Muscat')::time from public.vehicle_handover_records where id=$2`,[id(301),blank.handover]);
+ await db.query("insert into public.customers(id,tenant_id,name) values($1,$2,'Review customer')",[id(3030),id(101)]);
+ await db.query('update public.vehicle_entries set customer_id=$2 where id=$1',[id(301),id(3030)]);
  await db.query('insert into public.vehicle_review_returns values($1,$2,$3,$4,$5)',[id(302),id(101),blank.entry,blank.handover,id(301)]);
  await db.query("insert into public.vehicle_visit_workflows(entry_id,tenant_id,vehicle_id,stage) values($1,$2,$3,'arrived')",[id(301),id(101),blank.vehicle]);await actor();
  await check('review work starts with audited missing intake signature and leaves historical financial links untouched',async()=>{
@@ -290,6 +363,7 @@ try{
   reviewFinal=await value('select to_jsonb(public.deliver_vehicle_review_visit($1,$2,null,\'\',\'\',\'\',clock_timestamp())) as value',[id(301),requestId]);
   assert.equal(reviewFinal.status,'finalized');assert.equal(reviewFinal.recipient_name,'');assert.equal(reviewFinal.signature_data_url,null);
   assert.equal(reviewFinal.review_return_id,id(302));assert.ok(reviewFinal.snapshot_json.workflowRequirementOverrideId);
+  assert.equal(reviewFinal.snapshot_json.documentSnapshot.customerName,'Review customer');
   assert.equal(await value('select stage as value from public.vehicle_visit_workflows where entry_id=$1',[id(301)]),'delivered');
   assert.equal(await value('select count(*)::integer as value from public.job_orders'),before);
   assert.equal(await value('select status as value from public.job_orders where id=$1',[blank.order]),'delivered');
@@ -359,6 +433,7 @@ try{
   await fails("update public.job_orders set status='inspection' where id=$1",[wrong.order],/VEHICLE_VISIT_CLAIM_APPROVAL_REQUIRED/);
   assert.equal(await value('select status as value from public.job_orders where id=$1',[coupled.order]),'delivered');
  });
+ await verifySignedInsuranceVisitCycle({db, read, loadFunction, actor, value, check, id});
  const out=path.join(root,'output/workflow-requirements');await fs.mkdir(out,{recursive:true});
   await fs.writeFile(path.join(out,'lifecycle-db.json'),JSON.stringify({engine:'PGlite 0.6.0',scope:'isolated synthetic database; real lifecycle/receipt/manager function bodies and evidence triggers; no hosted connection',limitations:['Supporting business tables use minimal synthetic columns. Profile and policy RLS are included; all historical business-table RLS policies and triggers are not loaded. Full historical migration chain, accounting calculations, review creation, Storage, portal and UI are outside this verifier.'],passed:checks.length,failed:0,checks},null,2));
  console.log(`PASS ${checks.length} isolated lifecycle PostgreSQL checks`);

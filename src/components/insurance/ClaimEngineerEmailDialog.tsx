@@ -9,8 +9,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   CLAIM_ENGINEER_EMAIL_LIMIT_BYTES, CLAIM_ENGINEER_GENERATED_TOTAL_LIMIT_BYTES, confirmedClaimEngineerEmailSent,
-  encodeClaimEngineerGeneratedPdf, prepareClaimEngineerEmail, sendClaimEngineerEmail,
-  type ClaimEngineerEmailPacket, type ClaimEngineerEmailVisit, type ClaimEngineerGeneratedPdf,
+  CLAIM_ENGINEER_TEMPORARY_ACCEPT, CLAIM_ENGINEER_TEMPORARY_MAX_FILES, claimEngineerTemporaryAttachmentMime,
+  encodeClaimEngineerGeneratedPdf, encodeClaimEngineerTemporaryAttachment, prepareClaimEngineerEmail, sendClaimEngineerEmail,
+  type ClaimEngineerEmailPacket, type ClaimEngineerEmailVisit, type ClaimEngineerGeneratedPdf, type ClaimEngineerTemporaryAttachment,
 } from "@/lib/claimEngineerEmail";
 import { buildClaimEngineerDocumentPdf, claimEngineerGeneratedDocuments } from "@/lib/claimEngineerEmailDocuments";
 import {
@@ -22,7 +23,10 @@ import { downloadPdfBlob } from "@/lib/pdfFileDownload";
 
 interface Props { open: boolean; onOpenChange: (open: boolean) => void; claimId: string; entryId?: string; allowOwnerTest?: boolean }
 interface PreparedPdf { blob: Blob; payload: ClaimEngineerGeneratedPdf }
+interface TemporarySelection { scope: string; files: { id: number; file: File }[] }
 const bytesLabel = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+const temporaryAttachmentScope = (packet: ClaimEngineerEmailPacket, recipientMode: ClaimEngineerEmailRecipientMode) =>
+  JSON.stringify([packet.claimId, packet.entryId, recipientMode, packet.recipient.id, packet.recipient.email]);
 
 export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, entryId, allowOwnerTest = false }: Props) {
   const { i18n } = useTranslation();
@@ -39,6 +43,8 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   const [note, setNote] = useState("");
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
+  const [temporarySelection, setTemporarySelection] = useState<TemporarySelection | null>(null);
+  const [temporaryError, setTemporaryError] = useState("");
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [delivery, setDelivery] = useState<"" | "sent" | "unconfirmed">("");
@@ -47,6 +53,8 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   const [previewId, setPreviewId] = useState("");
   const [previewUrl, setPreviewUrl] = useState("");
   const generation = useRef(0);
+  const sendingLock = useRef(false);
+  const temporarySequence = useRef(0);
   const pdfCache = useRef(new Map<string, Promise<PreparedPdf>>());
   const renderQueue = useRef<Promise<unknown>>(Promise.resolve());
   const visitScope = useRef({ identity: "", id: entryId });
@@ -55,6 +63,7 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   const load = useCallback(async (visitId?: string) => {
     const request = ++generation.current;
     setLoading(true); setError(""); setPacket(null); setPrepared({}); setPdfErrors({}); setSelected([]); setStale(false); setPreviewId(""); setOwnerConfirmed(false); setDelivery("");
+    setTemporaryError("");
     try {
       const result = await prepareClaimEngineerEmail(claimId, visitId, language, { templateId, recipientMode });
       if (request !== generation.current) return;
@@ -64,12 +73,20 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
         return;
       }
       const next = result.packet;
+      setTemporarySelection(current => (
+        next.supportsTemporaryAttachments === true && current?.scope === temporaryAttachmentScope(next, recipientMode) ? current : null
+      ));
       setPacket(next); setLoadedOptions(`${claimId}:${language}:${templateId}:${recipientMode}`); setChosenEntry(next.entryId); visitScope.current.id = next.entryId;
       setSelected(defaultClaimEngineerDocumentSelection([...next.attachments, ...claimEngineerGeneratedDocuments(next)]));
       setDelivery(uncertainContexts.current.has(next.contextHash) ? "unconfirmed" : "");
     } catch { if (request === generation.current) setError("claim_email_prepare_failed"); }
     finally { if (request === generation.current) setLoading(false); }
   }, [claimId, language, templateId, recipientMode]);
+
+  useEffect(() => {
+    setTemporarySelection(null);
+    setTemporaryError("");
+  }, [open, claimId, entryId]);
 
   useEffect(() => {
     if (!open) { pdfCache.current.clear(); setPreviewId(""); setPrepared({}); return; }
@@ -131,6 +148,12 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
       claim_email_attachment_changed: ["تغير أحد المرفقات المختارة. حدّث الحزمة وراجعها قبل الإرسال.", "A selected attachment changed. Refresh and review the packet before sending."],
       claim_email_attachment_metadata_required: ["بيانات أحد المرفقات المحفوظة غير مكتملة. راجع الملف ثم حدّث الحزمة.", "Saved attachment details are incomplete. Check the file, then refresh the packet."],
       claim_email_attachment_too_large: ["حجم أحد الملفات الأصلية يتجاوز 12 MB. راجع المرفقات المحفوظة.", "An original file exceeds 12 MB. Review the saved attachments."],
+      claim_email_temporary_attachment_type: ["لم تُضف الملفات من هذا الاختيار. اختر PDF أو JPG أو PNG أو WebP.", "No files from this selection were added. Choose PDF, JPG, PNG or WebP."],
+      claim_email_temporary_attachment_invalid: ["تعذّر التحقق من أحد ملفات الجهاز. أزله ثم اختر ملفًا صالحًا.", "A device attachment could not be verified. Remove it and select a valid file."],
+      claim_email_temporary_attachment_count: [`يمكن إرفاق ${CLAIM_ENGINEER_TEMPORARY_MAX_FILES} ملفًا من الجهاز لكل رسالة.`, `You can attach up to ${CLAIM_ENGINEER_TEMPORARY_MAX_FILES} files from your device per email.`],
+      claim_email_temporary_attachment_read_failed: ["تعذّرت قراءة أحد ملفات الجهاز. أزله أو اختره مرة أخرى.", "A file from your device could not be read. Remove it or select it again."],
+      claim_email_invalid_filename: ["اسم أحد الملفات غير صالح. غيّر اسمه على الجهاز ثم اختره مرة أخرى.", "A file name is invalid. Rename it on your device and select it again."],
+      unsupported_channel: ["حدّث حزمة البريد للتحقق من دعم إرسال ملفات الجهاز.", "Refresh the email packet to verify support for device attachments."],
       claim_email_subject_details_required: ["أكمل رقم المطالبة ونوع المركبة وطرازها ورقم اللوحة وحروفها في السجل المحفوظ.", "Complete the saved claim number, vehicle make/model, and plate digits/letters."],
       claim_email_visit_mismatch: ["الزيارة المحددة لا تطابق المطالبة. اختر زيارة مرتبطة صحيحة.", "The selected visit does not match the claim. Choose a linked visit."],
       claim_email_frozen_source_unavailable: ["تعذر الوصول إلى النسخة المحفوظة للنموذج. راجع سجل الزيارة قبل الإرسال.", "The saved form version is unavailable. Review the visit record before sending."],
@@ -145,42 +168,96 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
 
   const selectedFiles = packet?.attachments.filter(file => selected.includes(file.id)) || [];
   const selectedGenerated = generated.filter(file => selected.includes(file.id));
+  const inspectionUnavailable = templateId === "inspection_status"
+    && !generated.some(file => file.kind === "inspection_report")
+    && !packet?.attachments.some(file => file.kind === "inspection_report")
+    && !packet?.warnings.includes("claim_email_inspection_report_too_large");
   const generatedBytes = selectedGenerated.reduce((total, file) => total + (prepared[file.id]?.blob.size || 0), 0);
-  const totalBytes = selectedFiles.reduce((total, file) => total + file.byteSize, generatedBytes);
+  const supportsTemporaryAttachments = packet?.supportsTemporaryAttachments === true;
+  const attachmentScope = packet && supportsTemporaryAttachments ? temporaryAttachmentScope(packet, recipientMode) : "";
+  const temporaryFiles = attachmentScope && temporarySelection?.scope === attachmentScope ? temporarySelection.files : [];
+  const temporaryBytes = temporaryFiles.reduce((total, item) => total + item.file.size, 0);
+  const requestAttachmentBytes = generatedBytes + temporaryBytes;
+  const totalBytes = selectedFiles.reduce((total, file) => total + file.byteSize, requestAttachmentBytes);
   const limitBytes = Math.min(packet?.limitBytes || CLAIM_ENGINEER_EMAIL_LIMIT_BYTES, CLAIM_ENGINEER_EMAIL_LIMIT_BYTES);
-  const overLimit = totalBytes > limitBytes || generatedBytes > CLAIM_ENGINEER_GENERATED_TOTAL_LIMIT_BYTES || selectedFiles.some(file => file.byteSize > 12 * 1024 * 1024);
+  const overLimit = totalBytes > limitBytes || requestAttachmentBytes > CLAIM_ENGINEER_GENERATED_TOTAL_LIMIT_BYTES || selectedFiles.some(file => file.byteSize > 12 * 1024 * 1024);
   const gmailReady = packet?.gmail.enabled && packet.gmail.configured;
   const ownerTest = recipientMode === "owner_test";
   const recipientReady = Boolean(packet?.recipient.email?.trim()) && (!ownerTest || (allowOwnerTest && packet?.ownerTestAllowed && packet.recipient.email.toLowerCase() === CLAIM_ENGINEER_OWNER_TEST_EMAIL));
   const generatedReady = selectedGenerated.every(file => prepared[file.id] && !pdfErrors[file.id]);
   const canSend = Boolean(packet && loadedOptions === `${claimId}:${language}:${templateId}:${recipientMode}` && !loading && !sending && !delivery && !error && gmailReady && recipientReady && generatedReady
-    && !overLimit && selected.length && (!ownerTest || ownerConfirmed));
+    && !overLimit && (selected.length > 0 || temporaryFiles.length > 0) && (!ownerTest || ownerConfirmed));
   const locked = sending || Boolean(delivery);
 
   async function send() {
-    if (!canSend || !packet) return;
+    if (!canSend || !packet || sendingLock.current) return;
     const request = generation.current;
+    sendingLock.current = true;
     setSending(true); setError("");
+    setTemporaryError("");
     try {
+      const temporaryAttachments: ClaimEngineerTemporaryAttachment[] = [];
+      for (const { file } of temporaryFiles) {
+        try { temporaryAttachments.push(await encodeClaimEngineerTemporaryAttachment(file)); }
+        catch {
+          if (request === generation.current) setTemporaryError("claim_email_temporary_attachment_read_failed");
+          return;
+        }
+        if (request !== generation.current) return;
+      }
       const result = await sendClaimEngineerEmail({ claimId: packet.claimId, entryId: packet.entryId, language, contextHash: packet.contextHash,
         selectedAttachmentIds: selected, note, templateId, recipientMode, generatedPdfs: selectedGenerated.map(file => prepared[file.id].payload),
+        ...(temporaryAttachments.length ? { temporaryAttachments } : {}),
         ...(ownerTest ? { confirmOwnerTest: ownerConfirmed } : {}) });
       if (request !== generation.current) {
         if (!confirmedClaimEngineerEmailSent(result) && (result.ok === true || result.error === "claim_email_delivery_unconfirmed")) uncertainContexts.current.add(packet.contextHash);
         return;
       }
-      if (confirmedClaimEngineerEmailSent(result)) setDelivery("sent");
+      if (confirmedClaimEngineerEmailSent(result)) {
+        setTemporarySelection(null);
+        setDelivery("sent");
+      }
       else if (result.ok === true || result.error === "claim_email_delivery_unconfirmed") { uncertainContexts.current.add(packet.contextHash); setDelivery("unconfirmed"); }
       else if (result.error === "claim_email_context_changed") { await load(packet.entryId); setStale(true); }
       else setError(result.error);
     } catch {
       uncertainContexts.current.add(packet.contextHash);
       if (request === generation.current) setDelivery("unconfirmed");
-    } finally { setSending(false); }
+    } finally {
+      sendingLock.current = false;
+      setSending(false);
+    }
   }
   function toggle(id: string, checked: boolean) {
     setSelected(values => checked ? [...values.filter(value => value !== id), id] : values.filter(value => value !== id));
     if (error === "claim_email_too_large") setError("");
+  }
+
+  function addTemporaryFiles(files: File[]) {
+    if (!attachmentScope || locked || !files.length) return;
+    if (files.some(file => !claimEngineerTemporaryAttachmentMime(file) || !file.size)) {
+      setTemporaryError("claim_email_temporary_attachment_type");
+      return;
+    }
+    if (temporaryFiles.length + files.length > CLAIM_ENGINEER_TEMPORARY_MAX_FILES) {
+      setTemporaryError("claim_email_temporary_attachment_count");
+      return;
+    }
+    const addedBytes = files.reduce((total, file) => total + file.size, 0);
+    if (requestAttachmentBytes + addedBytes > CLAIM_ENGINEER_GENERATED_TOTAL_LIMIT_BYTES || totalBytes + addedBytes > limitBytes) {
+      setTemporaryError("claim_email_too_large");
+      return;
+    }
+    const added = files.map(file => ({ id: ++temporarySequence.current, file }));
+    setTemporarySelection({ scope: attachmentScope, files: [...temporaryFiles, ...added] });
+    setTemporaryError("");
+    if (error === "claim_email_too_large" || error === "claim_email_temporary_attachment_invalid" || error === "claim_email_invalid_filename") setError("");
+  }
+
+  function removeTemporaryFile(id: number) {
+    setTemporarySelection(current => current && ({ ...current, files: current.files.filter(file => file.id !== id) }));
+    setTemporaryError("");
+    if (error === "claim_email_too_large" || error === "claim_email_temporary_attachment_invalid" || error === "claim_email_invalid_filename") setError("");
   }
 
   return <Dialog open={open} onOpenChange={next => { if (!sending) onOpenChange(next); }}>
@@ -231,7 +308,7 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
         </section>}
         <div className="space-y-1"><Label htmlFor="engineer-email-subject">{text("عنوان الرسالة", "Email subject")}</Label><Input id="engineer-email-subject" readOnly dir="ltr" value={packet.subject} /></div>
         <div className="rounded-md border bg-muted/20 p-3" aria-label={text("معاينة الرسالة", "Email preview")}><p className="whitespace-pre-wrap break-words text-sm">{packet.body}{note.trim() ? `\n\n${note.trim()}` : ""}</p></div>
-        <fieldset className="min-w-0 space-y-3" disabled={locked}><legend className="mb-1 text-sm font-semibold">{text("المرفقات", "Attachments")} · {selected.length}</legend>
+        <fieldset className="min-w-0 space-y-3" disabled={locked}><legend className="mb-1 text-sm font-semibold">{text("مرفقات النظام", "Saved attachments")} · {selected.length}</legend>
           <p className="text-xs text-muted-foreground">{text("كل ملف مرفق مستقل. يمكنك إلغاء تحديد أي ملف؛ النسخ الأصلية والتواقيع تبقى محفوظة.", "Each file is a separate attachment. Any file can be deselected; originals and signatures remain saved.")}</p>
           {CLAIM_ENGINEER_DOCUMENT_ORDER.map(kind => {
             const originals = packet.attachments.filter(file => file.kind === kind);
@@ -254,18 +331,42 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
             </div>;
           })}
         </fieldset>
+        <fieldset className="min-w-0 space-y-2 rounded-md border p-3" disabled={locked || !supportsTemporaryAttachments}>
+          <legend className="px-1 text-sm font-semibold">{text("مرفقات من الجهاز", "Attachments from device")} · {temporaryFiles.length}</legend>
+          {supportsTemporaryAttachments ? <>
+            <Label htmlFor="engineer-email-device-files">{text("إضافة ملفات من الجهاز", "Add files from device")}</Label>
+            <Input id="engineer-email-device-files" type="file" multiple accept={CLAIM_ENGINEER_TEMPORARY_ACCEPT}
+              className="min-h-11" aria-describedby="engineer-email-device-help"
+              onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; addTemporaryFiles(files); }} />
+            <p id="engineer-email-device-help" className="text-xs text-muted-foreground">
+              {text("PDF أو صور JPG وPNG وWebP. الملفات لهذه الرسالة فقط ولا تُحفظ في المطالبة. الحد المشترك مع PDF المجهّز 8 MB.", "PDF, JPG, PNG or WebP. Files are for this email only and are not saved to the claim. Device files and generated PDFs share an 8 MB limit.")}
+            </p>
+            {temporaryFiles.length > 0 && <ul className="space-y-2">
+              {temporaryFiles.map(({ id, file }) => <li key={id} className="flex items-center gap-2 rounded-md border p-2">
+                <FileText className="shrink-0" size={17} aria-hidden="true" />
+                <span className="min-w-0 flex-1 break-all text-sm">{file.name} <span className="text-xs text-muted-foreground">· {bytesLabel(file.size)}</span></span>
+                <Button type="button" variant="ghost" size="icon" className="min-h-11 min-w-11 shrink-0"
+                  aria-label={`${text("إزالة", "Remove")} ${file.name}`} onClick={() => removeTemporaryFile(id)}><X size={17} /></Button>
+              </li>)}
+            </ul>}
+          </> : <p className="text-xs text-muted-foreground">{text("إضافة ملفات من الجهاز تتطلب تحديث خدمة البريد.", "Update the email service to attach files from your device.")}</p>}
+          {temporaryError && <p role="alert" className="text-sm text-destructive">{errorText(temporaryError)}</p>}
+        </fieldset>
         {previewId && <section className="space-y-2 rounded-md border p-3"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="min-w-0 break-all text-sm font-medium">{generated.find(file => file.id === previewId)?.fileName}</h3><Button variant="ghost" size="sm" onClick={() => setPreviewId("")} className="gap-1"><X size={15} />{text("إغلاق المعاينة", "Close preview")}</Button></div>
           {previewUrl ? <><iframe src={previewUrl} title={text("معاينة PDF المرفق", "Attachment PDF preview")} className="h-[55dvh] w-full rounded border" /><Button variant="outline" className="min-h-11 gap-2" onClick={() => downloadPdfBlob(preview.blob, generated.find(file => file.id === previewId)!.fileName)}><Download size={15} />{text("تنزيل نسخة المعاينة", "Download preview copy")}</Button><p className="text-xs text-muted-foreground">{text("هذه نفس نسخة PDF التي سترفق بالرسالة. إذا لم يعرض الهاتف المعاينة، نزّلها للاطلاع.", "This exact PDF will be attached. If your phone cannot display the preview, download it to review.")}</p></> : <p role="status">{pdfErrors[previewId] ? errorText(pdfErrors[previewId]) : text("جارٍ تجهيز المعاينة…", "Preparing preview…")}</p>}
         </section>}
-        {(!packet.attachments.some(file => file.kind === "source_document") || !packet.attachments.some(file => file.kind === "vehicle_photo") || !packet.technicalDeclaration || packet.warnings.length > 0) &&
+        {(!packet.attachments.some(file => file.kind === "source_document") || !packet.attachments.some(file => file.kind === "vehicle_photo") || !packet.technicalDeclaration || inspectionUnavailable || packet.warnings.length > 0) &&
           <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><p className="flex items-center gap-2 font-medium"><AlertTriangle size={16} />{text("راجع اكتمال الحزمة", "Review packet completeness")}</p>
             {!packet.attachments.some(file => file.kind === "source_document") && <p>{text("لا توجد مستندات أصلية محفوظة لهذه الزيارة.", "No original documents are saved for this visit.")}</p>}
             {!packet.attachments.some(file => file.kind === "vehicle_photo") && <p>{text("لا توجد صور مركبة محفوظة لهذه الزيارة.", "No vehicle photos are saved for this visit.")}</p>}
             {!packet.technicalDeclaration && <p>{text("لا يوجد إقرار فني محفوظ لهذه الزيارة.", "No technical declaration is saved for this visit.")}</p>}
+            {inspectionUnavailable && <p>{text("لا يتوفر نموذج فحص محفوظ مرتبط بهذه الزيارة.", "No saved inspection form is available for this visit.")}</p>}
             {packet.warnings.includes("claim_email_technical_declaration_unsigned") && <p>{text("الإقرار الفني المحفوظ غير موقّع. راجعه قبل الإرسال.", "The saved technical declaration is unsigned. Review it before sending.")}</p>}
+            {packet.warnings.includes("claim_email_inspection_report_too_large") && <p>{text("حجم بيانات تقرير الفحص كبير جدًا للتجهيز هنا. يمكنك إرفاق نسخة PDF من الجهاز.", "The inspection report data is too large to prepare here. You can attach a PDF copy from your device.")}</p>}
+            {packet.warnings.includes("claim_email_inspection_report_external_photos") && <p>{text("صور الفحص ذات الروابط الخارجية تحتاج إلى إرفاق منفصل من الجهاز.", "Inspection photos saved as external links require separate attachment from your device.")}</p>}
             {!packet.attachments.some(file => file.kind === "signed_intake") && !generated.some(file => file.kind === "signed_intake") && <p>{text("لا توجد نسخة دخول موقّعة متاحة لهذه الزيارة.", "No signed intake version is available for this visit.")}</p>}
           </div>}
-        <p className={overLimit ? "text-sm font-medium text-destructive" : "text-sm text-muted-foreground"} role={overLimit ? "alert" : undefined}>{text("حجم المرفقات المحددة", "Selected attachment size")}: {bytesLabel(totalBytes)} / {bytesLabel(limitBytes)}{overLimit && ` — ${text("ألغِ تحديد بعض الملفات؛ الحد للأصل 12 MB ولملفات PDF الجديدة مجتمعةً 8 MB.", "Deselect some files; each original is limited to 12 MB and generated PDFs together to 8 MB.")}`}</p>
+        <p className={overLimit ? "text-sm font-medium text-destructive" : "text-sm text-muted-foreground"} role={overLimit ? "alert" : undefined}>{text("حجم المرفقات المحددة", "Selected attachment size")}: {bytesLabel(totalBytes)} / {bytesLabel(limitBytes)}{overLimit && ` — ${text("أزل بعض المرفقات. الحد لكل ملف أصلي 12 MB، ولمجموع ملفات الجهاز وPDF المجهّز 8 MB.", "Deselect some files. Each saved original is limited to 12 MB. Device files and generated PDFs share an 8 MB limit.")}`}</p>
         <div className="space-y-1"><Label htmlFor="engineer-email-note">{text("ملاحظة إضافية للمهندس", "Additional note to the engineer")}</Label><Textarea id="engineer-email-note" maxLength={2000} value={note} disabled={locked} onChange={event => setNote(event.target.value)} /></div>
         {ownerTest && <label className="flex min-h-12 items-start gap-3 rounded-md border border-amber-400 bg-amber-50 p-3 text-sm text-amber-950"><Checkbox checked={ownerConfirmed} disabled={locked} onCheckedChange={checked => setOwnerConfirmed(checked === true)} aria-label={text("تأكيد إرسال اختبار حقيقي", "Confirm real test email")} /><span>{text("أؤكد إرسال رسالة حقيقية إلى بريد المالك الثابت فقط:", "I confirm sending a real message only to the fixed owner mailbox:")} <bdi>{CLAIM_ENGINEER_OWNER_TEST_EMAIL}</bdi></span></label>}
       </div>}

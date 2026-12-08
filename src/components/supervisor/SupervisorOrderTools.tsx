@@ -11,11 +11,10 @@ import { getNeededPartsRequestHtml } from "@/lib/pdfGenerator";
 import { openSanitizedPdfWindow } from "@/lib/safePdfWindow";
 import { SupervisorPartsMessenger } from "./SupervisorPartsMessenger";
 
-const StagePhotosDialog = lazy(() => import("@/components/workorders/StagePhotosDialog"));
 const QrLabel = lazy(() => import("@/components/workorders/QrLabel"));
 const NeededPartsManager = lazy(() => import("@/components/workorders/NeededPartsManager"));
 
-export function SupervisorOrderTools({ action, row, onClose }: { action: SupervisorAction; row: SupervisorVehicle; onClose: () => void }) {
+export function SupervisorOrderTools({ action, row, onClose }: { action: Extract<SupervisorAction, "parts" | "qr">; row: SupervisorVehicle; onClose: () => void }) {
   const { t } = useTranslation("supervisorWorkspace");
   const canEdit = useCan("Work Orders", "Create/Edit");
   const { profile } = useAuth();
@@ -39,7 +38,6 @@ export function SupervisorOrderTools({ action, row, onClose }: { action: Supervi
   if (query.isPending) return <p role="status">{t("cloudRead")}</p>;
   if (query.isError || !order) return <div role="alert"><p>{t("actionError")}</p><Button className="mt-3 min-h-11" onClick={() => void query.refetch()}>{t("retry")}</Button></div>;
   return <Suspense fallback={<p role="status">{t("loading")}</p>}>
-    {action === "photos" && <StagePhotosDialog orderId={order.id} open onClose={onClose} updateOrderStatus={false} />}
     {action === "qr" && <QrLabel order={order} open onClose={onClose} />}
     {action === "parts" && <div className="space-y-4">
       <NeededPartsManager order={order} allowEdit={canEdit} onPrintRequest={() => printParts(order)}

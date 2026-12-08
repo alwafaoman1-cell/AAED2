@@ -332,7 +332,7 @@ export function buildHtmlWithPageMarginStyle(
   // Fixed operational forms own their typography/grid. Global invoice rules
   // for generic .top/.footer/.section-title classes otherwise create blank
   // continuation pages. Keep the user's page margins, not those overrides.
-  const fixedForm = /\bdata-pdf-fixed-form\s*=\s*["']vehicle-entry["']/i.test(html);
+  const fixedForm = /\bdata-pdf-fixed-form\s*=\s*["'](?:vehicle-entry|sales-quote)["']/i.test(html);
   const css = buildPageMarginCss(load(), orientation, fixedForm);
   if (!css) return html;
   const style = `<style data-pdf-margins="1">${css}</style>`;
@@ -351,7 +351,7 @@ export function injectPageMarginStyle(
   // it after asset loading both loses fixed-form semantics and can mix settings
   // changed concurrently during generation.
   if (doc.head?.querySelector('style[data-pdf-margins="1"]')) return;
-  const fixedForm = Boolean(doc.querySelector('[data-pdf-fixed-form="vehicle-entry"]'));
+  const fixedForm = Boolean(doc.querySelector('[data-pdf-fixed-form="vehicle-entry"], [data-pdf-fixed-form="sales-quote"]'));
   const css = buildPageMarginCss(load(), orientation, fixedForm);
   if (!css) return;
   try {

@@ -1,4 +1,4 @@
-// Insurance Damage Inspection Report — English-only (Al Madina Takaful style)
+// Insurance Damage Inspection Report (Al Madina Takaful style)
 // Three columns: REPAIR / SUSPECT / REPLACE per item, optional comment under each row.
 // Page 2+: one page per annotated vehicle image.
 
@@ -16,8 +16,8 @@ export interface TextHighlight {
 
 export interface InsuranceInspItem {
   key: string;
-  ar: string;       // kept on the item record for in-app UI only
-  en: string;       // shown in the PDF
+  ar: string;
+  en: string;
   repair?: boolean;
   suspect?: boolean;
   replace?: boolean;
@@ -106,7 +106,7 @@ function checkCell(active: boolean | undefined, kind: "repair" | "suspect" | "re
   return `<td style="text-align:center;width:32px;border:0.5px solid #b7b7b7;padding:3px;font-family:'Inter',sans-serif;font-weight:800;font-size:13px;line-height:1.15;vertical-align:middle;color:${active ? palette.fg : '#ccc'};background:${active ? palette.bg : '#fff'};">${active ? palette.mark : ''}</td>`;
 }
 
-function renderSection(section: InsuranceInspSection): string {
+function renderSection(section: InsuranceInspSection, arabic: boolean): string {
   const items = section.items;
   const half = Math.ceil(items.length / 2);
   const leftItems = items.slice(0, half);
@@ -115,7 +115,8 @@ function renderSection(section: InsuranceInspSection): string {
 
   const itemCell = (it?: InsuranceInspItem) => it
     ? `<td style="border:0.5px solid #b7b7b7;padding:2.5px 5px;font-size:8.5px;line-height:1.28;vertical-align:middle;">
-        <div style="font-weight:600;color:#000;text-transform:uppercase;letter-spacing:0.2px;">${renderHighlightedText(it.en, it.highlights)}</div>
+        <div style="font-weight:600;color:#000;text-transform:uppercase;letter-spacing:0.2px;">${arabic && it.ar ? escapeHtml(it.ar) : renderHighlightedText(it.en, it.highlights)}</div>
+        ${arabic && it.ar && it.highlights?.length ? `<div dir="ltr">${renderHighlightedText(it.en, it.highlights)}</div>` : ''}
         ${it.comment ? `<div style="margin-top:1px;padding:1px 3px;background:#fffbe6;border-left:2px solid #d4a537;font-size:7.5px;color:#5a4500;font-style:italic;">${escapeHtml(it.comment)}</div>` : ''}
       </td>${checkCell(it.repair, "repair")}${checkCell(it.suspect, "suspect")}${checkCell(it.replace, "replace")}`
     : `<td colspan="4" style="border:0.5px solid #b7b7b7;background:#fafafa;"></td>`;
@@ -128,15 +129,25 @@ function renderSection(section: InsuranceInspSection): string {
   return `
     <tr>
       <td colspan="8" style="background:#1a1a2e;color:#fff;padding:3.5px 6px;font-size:9.5px;font-weight:700;letter-spacing:0.4px;border:0.5px solid #1a1a2e;line-height:1.25;">
-        ${section.titleEn}
+        ${escapeHtml(arabic ? section.titleAr || section.titleEn : section.titleEn)}
       </td>
     </tr>
     ${rows.join('')}
   `;
 }
 
-export function buildInsuranceInspectionHtml(data: InsuranceInspectionData): string {
-  const sectionsHtml = data.sections.map(renderSection).join('');
+export function buildInsuranceInspectionHtml(data: InsuranceInspectionData, language: "ar" | "en" = "en"): string {
+  const arabic = language === "ar";
+  const label = (ar: string, en: string) => arabic ? ar : en;
+  const name = label("الوفاء للخدمات المتكاملة", COMPANY_NAME_EN);
+  const value = (entry: string) => escapeHtml(entry || '—');
+  const reportNo = value(data.reportNo);
+  const registration = value(data.regNo);
+  const date = value(data.date);
+  const savedYear = /^\d{4}/.exec(data.date || '')?.[0];
+  const footer = savedYear ? `${name} • ${savedYear}` : name;
+  const diagramTitle = label("مخطط أضرار المركبة", "VEHICLE DAMAGE DIAGRAM");
+  const sectionsHtml = data.sections.map(section => renderSection(section, arabic)).join('');
   const images: string[] = (data.annotatedImages && data.annotatedImages.length > 0)
     ? data.annotatedImages
     : (data.annotatedImageDataUrl ? [data.annotatedImageDataUrl] : []);
@@ -145,52 +156,52 @@ export function buildInsuranceInspectionHtml(data: InsuranceInspectionData): str
     ? images.map((src, i) => `
       <div class="page">
         <div class="brand-bar">
-          <h1>${COMPANY_NAME_EN}</h1>
-          <div style="text-align:right">
-            <div style="font-weight:700;font-size:10px;font-family:'Inter',sans-serif">${data.reportNo}</div>
-            <div style="font-size:8.5px;color:#666;font-family:'Inter',sans-serif">${data.regNo || '—'}</div>
+          <h1>${name}</h1>
+          <div style="text-align:end">
+            <div style="font-weight:700;font-size:10px;font-family:'Inter',sans-serif">${reportNo}</div>
+            <div style="font-size:8.5px;color:#666;font-family:'Inter',sans-serif">${registration}</div>
           </div>
         </div>
-        <div class="page-2-title">VEHICLE DAMAGE DIAGRAM ${images.length > 1 ? `— View ${i + 1} of ${images.length}` : ''}</div>
-        <div class="diagram-wrap"><img src="${src}" alt="Damage diagram ${i + 1}" crossorigin="anonymous"/></div>
+        <div class="page-2-title">${diagramTitle} ${images.length > 1 ? label(`— الرسم ${i + 1} من ${images.length}`, `— View ${i + 1} of ${images.length}`) : ''}</div>
+        <div class="diagram-wrap"><img src="${escapeHtml(src)}" alt="${label("مخطط الأضرار", "Damage diagram")} ${i + 1}" crossorigin="anonymous"/></div>
         <div style="font-size:9.5px;color:#444;line-height:1.7;border:1px solid #ccc;padding:8px 10px;background:#f9f9f9">
-          <strong>LEGEND:</strong>
-          <span style="display:inline-block;margin:3px 8px 3px 0">→ Arrow (Points to damage)</span>
-          <span style="display:inline-block;margin:3px 8px 3px 0">○ Circle (Damaged area)</span>
-          <span style="display:inline-block;margin:3px 8px 3px 0">✕ Cross (Impact point)</span>
-          <span style="display:inline-block;margin:3px 8px 3px 0">▭ Rectangle (Replacement zone)</span>
+          <strong>${label("دليل الرموز", "LEGEND:")}</strong>
+          <span style="display:inline-block;margin:3px 8px 3px 0">${label("→ سهم (اتجاه الضرر)", "→ Arrow (Points to damage)")}</span>
+          <span style="display:inline-block;margin:3px 8px 3px 0">${label("○ دائرة (منطقة الضرر)", "○ Circle (Damaged area)")}</span>
+          <span style="display:inline-block;margin:3px 8px 3px 0">${label("✕ علامة (موضع الصدمة)", "✕ Cross (Impact point)")}</span>
+          <span style="display:inline-block;margin:3px 8px 3px 0">${label("▭ مستطيل (منطقة الاستبدال)", "▭ Rectangle (Replacement zone)")}</span>
         </div>
         <div class="signatures">
-          <div class="sig-box"><div class="name">${data.surveyorName || '—'}</div>SURVEYOR SIGNATURE</div>
-          <div class="sig-box"><div class="name">${data.date}</div>DATE</div>
+          <div class="sig-box"><div class="name">${value(data.surveyorName)}</div>${label("توقيع المعاين", "SURVEYOR SIGNATURE")}</div>
+          <div class="sig-box"><div class="name">${date}</div>${label("التاريخ", "DATE")}</div>
         </div>
-        <div class="footer">${COMPANY_NAME_EN} • ${new Date().getFullYear()}</div>
+        <div class="footer">${footer}</div>
       </div>
     `).join('')
     : `
       <div class="page">
         <div class="brand-bar">
-          <h1>${COMPANY_NAME_EN}</h1>
-          <div style="text-align:right">
-            <div style="font-weight:700;font-size:10px;font-family:'Inter',sans-serif">${data.reportNo}</div>
+          <h1>${name}</h1>
+          <div style="text-align:end">
+            <div style="font-weight:700;font-size:10px;font-family:'Inter',sans-serif">${reportNo}</div>
           </div>
         </div>
-        <div class="page-2-title">VEHICLE DAMAGE DIAGRAM</div>
-        <div class="diagram-wrap"><div style="padding:80px 20px;color:#999;font-size:12px">No diagram provided</div></div>
-        <div class="footer">${COMPANY_NAME_EN} • ${new Date().getFullYear()}</div>
+        <div class="page-2-title">${diagramTitle}</div>
+        <div class="diagram-wrap"><div style="padding:80px 20px;color:#999;font-size:12px">${label("لم يُرفق مخطط للأضرار", "No diagram provided")}</div></div>
+        <div class="footer">${footer}</div>
       </div>
     `;
 
   const html = `<!DOCTYPE html>
-<html lang="en" dir="ltr">
+<html lang="${language}" dir="${arabic ? "rtl" : "ltr"}">
 <head>
 <meta charset="UTF-8"/>
-<title>Damage Inspection — ${data.reportNo}</title>
+<title>${label("فحص أضرار المركبة", "Damage Inspection")} — ${reportNo}</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 @page{size:A4;margin:0}
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:'Inter',sans-serif;direction:ltr;color:#000;background:#e9ecef;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{font-family:${arabic ? "'Tahoma','Arial',sans-serif" : "'Inter',sans-serif"};color:#000;background:#e9ecef;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .page{width:210mm;min-height:297mm;margin:8mm auto;background:white;padding:14mm 10mm 16mm;box-shadow:0 2px 12px rgba(0,0,0,.12);position:relative;page-break-after:always}
 .page.compact{padding:10mm 10mm 12mm}
 .page:last-child{page-break-after:auto}
@@ -224,60 +235,60 @@ body{font-family:'Inter',sans-serif;direction:ltr;color:#000;background:#e9ecef;
 </head>
 <body>
 <div class="print-bar">
-<button class="btn-c" onclick="window.close()">✕ Close</button>
+<button class="btn-c" onclick="window.close()">✕ ${label("إغلاق", "Close")}</button>
 </div>
 
 <!-- ========= PAGE 1 — single-page compact ========= -->
 <div class="page compact">
 
 <div class="brand-bar">
-  <h1>${COMPANY_NAME_EN}</h1>
-  <div style="text-align:right">
-    <div style="font-weight:700;font-size:10px">${data.insuranceCompany || '—'}</div>
-    <div style="font-size:8.5px;color:#666">Insurance Company</div>
+  <h1>${name}</h1>
+  <div style="text-align:end">
+    <div style="font-weight:700;font-size:10px">${value(data.insuranceCompany)}</div>
+    <div style="font-size:8.5px;color:#666">${label("شركة التأمين", "Insurance Company")}</div>
   </div>
 </div>
 
-<div class="report-title">MOTOR VEHICLE DAMAGE INSPECTION REPORT</div>
+<div class="report-title">${label("تقرير فحص أضرار المركبة", "MOTOR VEHICLE DAMAGE INSPECTION REPORT")}</div>
 
 <table class="meta-table">
   <tr>
-    <td class="lbl">Claim No.</td><td style="font-weight:700">${data.claimNo || '—'}</td>
-    <td class="lbl">Report No.</td><td style="font-weight:700">${data.reportNo}</td>
+    <td class="lbl">${label("رقم المطالبة", "Claim No.")}</td><td style="font-weight:700">${value(data.claimNo)}</td>
+    <td class="lbl">${label("رقم التقرير", "Report No.")}</td><td style="font-weight:700">${reportNo}</td>
   </tr>
   <tr>
-    <td class="lbl">Reg No.</td><td>${data.regNo || '—'}</td>
-    <td class="lbl">Gate Pass</td><td>${data.gatePass || '—'}</td>
+    <td class="lbl">${label("رقم اللوحة", "Reg No.")}</td><td>${registration}</td>
+    <td class="lbl">${label("رقم الدخول", "Gate Pass")}</td><td>${value(data.gatePass)}</td>
   </tr>
   <tr>
-    <td class="lbl">Make / Model</td><td>${data.makeModel || '—'}</td>
-    <td class="lbl">Model Year</td><td>${data.modelYear || '—'}</td>
+    <td class="lbl">${label("الماركة والطراز", "Make / Model")}</td><td>${value(data.makeModel)}</td>
+    <td class="lbl">${label("سنة الصنع", "Model Year")}</td><td>${value(data.modelYear)}</td>
   </tr>
   <tr>
-    <td class="lbl">Area</td><td>${data.area || '—'}</td>
-    <td class="lbl">Type</td><td>${data.type || '—'}</td>
+    <td class="lbl">${label("المنطقة", "Area")}</td><td>${value(data.area)}</td>
+    <td class="lbl">${label("النوع", "Type")}</td><td>${value(data.type)}</td>
   </tr>
   <tr>
-    <td class="lbl">Garage Name</td><td>${data.garageName || COMPANY_NAME_EN}</td>
-    <td class="lbl">W/S Grade</td><td>${data.workshopGrade || 'A'}</td>
+    <td class="lbl">${label("اسم الورشة", "Garage Name")}</td><td>${value(data.garageName)}</td>
+    <td class="lbl">${label("تصنيف الورشة", "W/S Grade")}</td><td>${value(data.workshopGrade)}</td>
   </tr>
   <tr>
-    <td class="lbl">Date</td><td>${data.date}</td>
-    <td class="lbl">Surveyor</td><td>${data.surveyorName || '—'}</td>
+    <td class="lbl">${label("التاريخ", "Date")}</td><td>${date}</td>
+    <td class="lbl">${label("المعاين", "Surveyor")}</td><td>${value(data.surveyorName)}</td>
   </tr>
 </table>
 
 <table class="checks-table">
   <thead>
     <tr>
-      <th style="width:32%">Item</th>
-      <th style="width:5.3%;background:#1d4ed8 !important;color:#fff !important;border-color:#1d4ed8 !important">Repair</th>
-      <th style="width:5.3%;background:#ca8a04 !important;color:#fff !important;border-color:#ca8a04 !important">Suspect</th>
-      <th style="width:5.3%;background:#b91c1c !important;color:#fff !important;border-color:#b91c1c !important">Replace</th>
-      <th style="width:32%">Item</th>
-      <th style="width:5.3%;background:#1d4ed8 !important;color:#fff !important;border-color:#1d4ed8 !important">Repair</th>
-      <th style="width:5.3%;background:#ca8a04 !important;color:#fff !important;border-color:#ca8a04 !important">Suspect</th>
-      <th style="width:5.3%;background:#b91c1c !important;color:#fff !important;border-color:#b91c1c !important">Replace</th>
+      <th style="width:32%">${label("البند", "Item")}</th>
+      <th style="width:5.3%;background:#1d4ed8 !important;color:#fff !important;border-color:#1d4ed8 !important">${label("إصلاح", "Repair")}</th>
+      <th style="width:5.3%;background:#ca8a04 !important;color:#fff !important;border-color:#ca8a04 !important">${label("اشتباه", "Suspect")}</th>
+      <th style="width:5.3%;background:#b91c1c !important;color:#fff !important;border-color:#b91c1c !important">${label("استبدال", "Replace")}</th>
+      <th style="width:32%">${label("البند", "Item")}</th>
+      <th style="width:5.3%;background:#1d4ed8 !important;color:#fff !important;border-color:#1d4ed8 !important">${label("إصلاح", "Repair")}</th>
+      <th style="width:5.3%;background:#ca8a04 !important;color:#fff !important;border-color:#ca8a04 !important">${label("اشتباه", "Suspect")}</th>
+      <th style="width:5.3%;background:#b91c1c !important;color:#fff !important;border-color:#b91c1c !important">${label("استبدال", "Replace")}</th>
     </tr>
   </thead>
   <tbody>
@@ -286,17 +297,17 @@ body{font-family:'Inter',sans-serif;direction:ltr;color:#000;background:#e9ecef;
 </table>
 
 <div class="remarks-box">
-  <div class="lbl">Remarks</div>
-  <div>${data.remarks || '—'}</div>
+  <div class="lbl">${label("الملاحظات", "Remarks")}</div>
+  <div>${value(data.remarks)}</div>
 </div>
 
 <div class="signatures">
-  <div class="sig-box"><div class="name">${data.surveyorName || '—'}</div>Surveyor Signature</div>
-  <div class="sig-box"><div class="name">&nbsp;</div>Workshop Manager</div>
-  <div class="sig-box"><div class="name">&nbsp;</div>Insurance Company</div>
+  <div class="sig-box"><div class="name">${value(data.surveyorName)}</div>${label("توقيع المعاين", "Surveyor Signature")}</div>
+  <div class="sig-box"><div class="name">&nbsp;</div>${label("مدير الورشة", "Workshop Manager")}</div>
+  <div class="sig-box"><div class="name">&nbsp;</div>${label("شركة التأمين", "Insurance Company")}</div>
 </div>
 
-<div class="footer">${COMPANY_NAME_EN} • ${new Date().getFullYear()}</div>
+<div class="footer">${footer}</div>
 </div>
 
 ${diagramPages}
@@ -311,22 +322,22 @@ ${(data.photos && data.photos.length > 0) ? (() => {
     pages.push(`
       <div class="page">
         <div class="brand-bar">
-          <h1>${COMPANY_NAME_EN}</h1>
-          <div style="text-align:right">
-            <div style="font-weight:700;font-size:10px">${data.reportNo}</div>
-            <div style="font-size:8.5px;color:#666">${data.regNo || '—'}</div>
+          <h1>${name}</h1>
+          <div style="text-align:end">
+            <div style="font-weight:700;font-size:10px">${reportNo}</div>
+            <div style="font-size:8.5px;color:#666">${registration}</div>
           </div>
         </div>
-        <div class="page-2-title">DAMAGE PHOTOS ${totalPages > 1 ? `— Page ${pageNum} of ${totalPages}` : ''}</div>
+        <div class="page-2-title">${label("صور الأضرار", "DAMAGE PHOTOS")} ${totalPages > 1 ? label(`— صفحة ${pageNum} من ${totalPages}`, `— Page ${pageNum} of ${totalPages}`) : ''}</div>
         <div class="photo-grid">
           ${chunk.map((src, j) => `
             <div class="photo-card">
-              <img src="${src}" alt="Photo ${i + j + 1}"/>
-              <div class="cap">Photo ${i + j + 1}</div>
+              <img src="${escapeHtml(src)}" alt="${label("صورة", "Photo")} ${i + j + 1}"/>
+              <div class="cap">${label("صورة", "Photo")} ${i + j + 1}</div>
             </div>
           `).join('')}
         </div>
-        <div class="footer">${COMPANY_NAME_EN} • ${new Date().getFullYear()}</div>
+        <div class="footer">${footer}</div>
       </div>
     `);
   }

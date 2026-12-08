@@ -31,6 +31,7 @@ import {
   SalesLineItem,
 } from "@/lib/salesStore";
 import { getWorkOrderById, type WorkOrder } from "@/lib/workOrdersStore";
+import type { WorkOrderPartsQuoteSource } from "@/lib/workOrderPartsQuote";
 import { getExpensesForWorkOrder } from "@/lib/expensesStore";
 import { vehiclesStore } from "@/lib/vehiclesStore";
 import { customersStore } from "@/lib/customersStore";
@@ -51,6 +52,7 @@ interface Props {
   title: string;
   backRoute: string;
   detailRoute: (id: string) => string;
+  workOrderPartsQuote?: WorkOrderPartsQuoteSource;
 }
 
 /** خيارات شروط الدفع المعتمدة */
@@ -73,7 +75,7 @@ function emptyItem(taxRate?: number): SalesLineItem {
   return { id: cryptoRandom(), description: "", quantity: 1, unitPrice: 0, discount: 0, tax: taxRate ?? defaultRate };
 }
 
-export default function SalesDocEditorPage({ type, title, backRoute, detailRoute }: Props) {
+export default function SalesDocEditorPage({ type, title, backRoute, detailRoute, workOrderPartsQuote }: Props) {
   const { id } = useParams();
   const [params] = useSearchParams();
   const location = useLocation();
@@ -86,6 +88,7 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
   const [numberCorrectionValue, setNumberCorrectionValue] = useState("");
   const [numberCorrectionReason, setNumberCorrectionReason] = useState("");
   const [correctingNumber, setCorrectingNumber] = useState(false);
+  const [suggestedQuoteNumber, setSuggestedQuoteNumber] = useState("");
 
   const [doc, setDoc] = useState<SalesDoc>(() => {
     if (id) {
@@ -98,8 +101,17 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
       return makeEmptyDoc(type);
     }
     const base = makeEmptyDoc(type);
+    if (type === "quote") base.number = "";
     base.items = [emptyItem()]; // بند ثابت أول
     base.paymentTerms = "نقداً"; // افتراضي
+    if (type === "quote" && workOrderPartsQuote) {
+      const { parts, ...details } = workOrderPartsQuote;
+      return {
+        ...base,
+        ...details,
+        items: parts.map((part) => ({ ...emptyItem(), ...part })),
+      };
+    }
     const routeState = location.state as { prefillCustomer?: string } | null;
     if (routeState?.prefillCustomer) base.customerName = routeState.prefillCustomer;
 
@@ -144,13 +156,19 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
     let active = true;
     void fetchNextNonInvoiceNumber(profile.tenant_id, type).then((number) => {
       if (!active) return;
+      if (type === "quote") setSuggestedQuoteNumber(number);
       setDoc((current) => ({ ...current, number }));
       setLoadingNewNumber(false);
       setNewNumberError(false);
     }).catch(() => {
       if (!active) return;
       setLoadingNewNumber(false);
-      setNewNumberError(true);
+      // A quote's suggestion is optional; the server assigns the number at save time.
+      if (type === "quote") {
+        setSuggestedQuoteNumber("");
+        setDoc((current) => ({ ...current, number: "" }));
+      }
+      setNewNumberError(type !== "quote");
     });
     return () => { active = false; };
   }, [id, profile?.tenant_id, type]);
@@ -341,11 +359,17 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
       return;
     }
     const trimmedNumber = doc.number.trim();
-    if (type !== "invoice" && !trimmedNumber) {
-      toast.error(isAr ? "أدخل رقم الفاتورة" : "Invoice number is required");
+    const allocateQuoteNumber = type === "quote" && !id &&
+      (!trimmedNumber || trimmedNumber.toLowerCase() === suggestedQuoteNumber.toLowerCase());
+    if (type !== "invoice" && !trimmedNumber && !allocateQuoteNumber) {
+      toast.error(type === "quote"
+        ? (isAr ? "أدخل رقم عرض السعر" : "Quote number is required")
+        : (isAr ? "أدخل رقم الفاتورة" : "Invoice number is required"));
       return;
     }
-    const duplicate = !revisingIssued && trimmedNumber ? findDuplicateNumber(trimmedNumber) : undefined;
+    // The quote number is checked atomically in the cloud. A cached value may
+    // also be a historical duplicate or a proposal already consumed elsewhere.
+    const duplicate = type !== "quote" && !revisingIssued && trimmedNumber ? findDuplicateNumber(trimmedNumber) : undefined;
     if (duplicate) {
       toast.error(
         isAr
@@ -392,7 +416,9 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
             {
               id: cryptoRandom(),
               at: new Date().toISOString(),
-              text: isAr ? `تعديل رقم الفاتورة إلى ${trimmedNumber}` : `Invoice number changed to ${trimmedNumber}`,
+              text: type === "quote"
+                ? (isAr ? `تعديل رقم عرض السعر إلى ${trimmedNumber}` : `Quote number changed to ${trimmedNumber}`)
+                : (isAr ? `تعديل رقم الفاتورة إلى ${trimmedNumber}` : `Invoice number changed to ${trimmedNumber}`),
             },
           ]
         : doc.activity,
@@ -409,10 +435,14 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
           ? await salesStore.issueInvoice(prepared)
           : await salesStore.saveDraft(prepared);
       } else {
-        customersStore.getOrCreateByName(doc.customerName);
+        if (!workOrderPartsQuote || !doc.customerId) customersStore.getOrCreateByName(doc.customerName);
         // Wait for Supabase before reporting success; optimistic upsert can
         // otherwise claim a document was saved after its cloud write failed.
-        saved = await salesStore.saveDraft(prepared);
+        if (type === "quote" && !id) {
+          saved = await salesStore.saveDraft(prepared, { allocateQuoteNumber });
+        } else {
+          saved = await salesStore.saveDraft(prepared);
+        }
       }
       toast.success(
         revisingIssued
@@ -423,11 +453,17 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
             : (isAr ? `فاتورة تاريخية محفوظة برقمها الأصلي ${saved.number}` : `Historical invoice retained: ${saved.number}`)
           : type === "invoice" && saved.invoiceStatus !== "issued"
             ? (isAr ? "تم حفظ المسودة" : "Draft saved")
-            : (isAr ? "تم حفظ التعديلات" : "Changes saved")
+            : type === "quote" && !id
+              ? (isAr ? `تم حفظ عرض السعر ${saved.number}` : `Quote saved: ${saved.number}`)
+              : (isAr ? "تم حفظ التعديلات" : "Changes saved")
       );
       navigate(detailRoute(saved.id));
     } catch (error: any) {
       const message = String(error?.message || "");
+      if (type === "quote" && (message.includes("SALES_QUOTE_NUMBER_EXISTS") || error?.code === "23505")) {
+        toast.error(isAr ? "رقم عرض السعر مستخدم مسبقًا. اختر رقمًا آخر." : "This quote number is already in use. Choose another number.");
+        return;
+      }
       const manualNumberErrors: Record<string, [string, string]> = {
         MANUAL_INVOICE_NUMBER_ALREADY_USED: ["رقم الفاتورة مستخدم مسبقًا في النظام.", "This invoice number has already been used."],
         MANUAL_NUMBER_NOT_AN_EARLIER_GAP: ["هذا الرقم ليس فراغًا سابقًا في التسلسل الحالي.", "This number is not an earlier gap in the current sequence."],
@@ -456,7 +492,9 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
         ? knownError[1][isAr ? 0 : 1]
         : unavailable
           ? (isAr ? "مسار التعديل غير مفعّل بعد في قاعدة البيانات؛ لم تُحفظ التغييرات." : "The correction flow is not active in the database; changes were not saved.")
-          : message || (isAr ? "تعذر حفظ الفاتورة" : "Invoice save failed"));
+          : message || (type === "quote"
+            ? (isAr ? "تعذّر حفظ عرض السعر" : "Quote save failed")
+            : (isAr ? "تعذر حفظ الفاتورة" : "Invoice save failed")));
     } finally {
       setSavingMode(null);
     }
@@ -558,16 +596,27 @@ export default function SalesDocEditorPage({ type, title, backRoute, detailRoute
       {/* ===== Customer & dates ===== */}
       <div className="rounded-lg border bg-card p-4 grid grid-cols-1 md:grid-cols-3 gap-3">
         <div>
-          <Label>{isAr ? "رقم الفاتورة" : "Invoice number"}{type === "invoice" ? "" : " *"}</Label>
+          <Label>{type === "quote"
+            ? (isAr ? "رقم عرض السعر" : "Quote number")
+            : (isAr ? "رقم الفاتورة" : "Invoice number")}{type === "invoice" ? "" : " *"}</Label>
           <Input
             value={type === "invoice" && doc.invoiceStatus !== "issued" ? (doc.requestedInvoiceNumber || "") : doc.number}
             onChange={(e) => type === "invoice"
               ? setDoc((current) => ({ ...current, requestedInvoiceNumber: e.target.value }))
               : setDoc((current) => ({ ...current, number: e.target.value }))}
             readOnly={type === "invoice" && doc.invoiceStatus === "issued"}
-            placeholder={type === "invoice" ? (isAr ? "اتركه فارغًا للترقيم التلقائي" : "Leave blank for automatic numbering") : "00001"}
+            placeholder={type === "invoice" || (type === "quote" && !id)
+              ? (isAr ? "اتركه فارغًا للترقيم التلقائي" : "Leave blank for automatic numbering")
+              : "00001"}
             className="font-mono"
           />
+          {type === "quote" && !id && (
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              {isAr
+                ? "الرقم المقترح يُثبّت عند الحفظ. يمكنك إدخال رقم مختلف أو ترك الحقل فارغًا للترقيم التلقائي."
+                : "The suggested number is confirmed on save. Enter a different number or leave it blank for automatic numbering."}
+            </p>
+          )}
           {revisingIssued && hasRole("admin") && (
             <div className="mt-2 flex flex-wrap gap-2 items-center">
               <Button type="button" size="sm" variant="outline" disabled={!canCorrectIssuedNumber}

@@ -113,6 +113,23 @@ describe("vehicle visit stage projection", () => {
     expect(resolveVehicleVisit({ ...base, work_order_id: "other", work_order: { vehicle_id: "different" } }, workflow("in_progress"), false).stage).toBe("needs_review");
     expect(resolveVehicleVisit(base, workflow("in_progress", "source_regressed"), false).stage).toBe("needs_review");
   });
+  it("recognizes a recorded return on the archived cancelled visit without bypassing other review reasons", () => {
+    const entry = { ...base, tenant_id: "tenant-1", status: "Cancelled", vehicle_location: "مع العميل" };
+    const state = { ...workflow("cancelled"), cancelled_claim_return_entry_id: "00000000-0000-4000-8000-000000000004" };
+    expect(resolveVehicleVisit(entry, state, false)).toMatchObject({
+      stage: "cancelled", operationalStage: "cancelled", reviewReason: null,
+    });
+    for (const invalid of [
+      workflow("cancelled"), { ...state, stage: "arrived" as const }, { ...state, entry_id: "incorrect" },
+      { ...state, tenant_id: "incorrect" }, { ...state, vehicle_id: "incorrect" },
+      { ...state, cancelled_claim_return_entry_id: "invalid" },
+    ]) {
+      expect(resolveVehicleVisit(entry, invalid, false).reviewReason).toBe("exit_without_signed_release");
+    }
+    expect(resolveVehicleVisit({ ...entry, status: "Issued" }, state, false).reviewReason).toBe("exit_without_signed_release");
+    expect(resolveVehicleVisit({ ...entry, work_order_id: "broken-link" }, state, false).reviewReason).toBe("work_order_link_conflict");
+    expect(resolveVehicleVisit(entry, { ...state, review_reason: "source_regressed" }, false).reviewReason).toBe("source_regressed");
+  });
   it("shows an order inferred from the same claim and vehicle as needing link review, not as a confirmed visit", () => {
     const inferred = { ...base, insurance_claim_id: "claim-1", claim: {
       id: "claim-1", vehicle_id: vehicle, status: "approved", vehicle_presence_status: "in_workshop",

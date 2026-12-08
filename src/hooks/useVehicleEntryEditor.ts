@@ -355,8 +355,15 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
       }
       const refreshed = await getVehicleEntry(saved.id);
       if(scopeRef.current!==savingScope) return;
-      if(!refreshed) throw new Error(t("vehicleIntakeWizard.saveFailed"));
-      qc.setQueryData(queryKeys.vehicleEntries.detail(saved.id), refreshed || saved);
+      if (
+        !refreshed || refreshed.id !== saved.id || refreshed.tenant_id !== saved.tenant_id ||
+        !refreshed.entry_number || refreshed.entry_number !== saved.entry_number ||
+        (form.id && form.entry_number && refreshed.entry_number !== form.entry_number) ||
+        refreshed.status !== status
+      ) {
+        throw new Error(t("vehicleIntakeWizard.saveFailed"));
+      }
+      qc.setQueryData(queryKeys.vehicleEntries.detail(saved.id), refreshed);
       await Promise.all([
         qc.invalidateQueries({ queryKey: queryKeys.vehicleEntries.all }),
         qc.invalidateQueries({ queryKey: ["vehicle_visit"] }),

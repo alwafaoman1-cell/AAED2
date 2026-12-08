@@ -60,6 +60,7 @@ import { getExpensesForWorkOrder, fetchExpensesForWorkOrder, expensesStore, type
 import { queryKeys } from "@/lib/queryKeys";
 import { Checkbox } from "@/components/ui/checkbox";
 import { canDelete, canEdit, canManageFinance } from "@/lib/permissions";
+import { canAccessPath } from "@/lib/rbac";
 import { moveToTrash } from "@/lib/trashStore";
 import { logActivity } from "@/lib/auditLogStore";
 import { buildPartsRequestMessage } from "@/lib/partsWhatsApp";
@@ -1168,6 +1169,9 @@ export default function WorkOrderDetail() {
         <NeededPartsManager
           order={order}
           onPrintRequest={handlePrintNeededParts}
+          onCreateQuote={cloudJobOrderId && canAccessPath("/sales/quotes/new", profile?.role)
+            ? () => navigate(`/sales/quotes/new?workOrderId=${encodeURIComponent(cloudJobOrderId)}`)
+            : undefined}
           onSendWhatsApp={() => { setWaTab("templates"); setWaOpen(true); }}
           onSendToSuppliers={() => { setWaTab("suppliers"); setWaOpen(true); }}
           onConvertToExpense={(part) => {

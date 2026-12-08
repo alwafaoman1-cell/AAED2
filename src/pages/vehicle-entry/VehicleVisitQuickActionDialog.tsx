@@ -14,7 +14,7 @@ import type {VehicleCenterActionRequest} from '@/lib/vehicleCenterPresentation';
 const Intake=lazy(()=>import('./VehicleEntryForm'));
 /** Exactly the same controller as the entry page, not a second stage machine. */
 export function VehicleVisitQuickActionDialog({row,open,onOpenChange,workspace,onRequestHandover,onRequestWorkOrderStatus,onRequestClaimApproval,initialAction}: {
-  row:any|null;open:boolean;onOpenChange:(value:boolean)=>void;workspace?:'supervisor';mode?:'location';onRequestHandover?:()=>void;onRequestWorkOrderStatus?:()=>void;onRequestClaimApproval?:()=>void;
+  row:any|null;open:boolean;onOpenChange:(value:boolean)=>void;workspace?:'supervisor';mode?:'location';onRequestHandover?:()=>void;onRequestWorkOrderStatus?:()=>void;onRequestClaimApproval?:(claimId:string)=>void;
   initialAction?:VehicleCenterActionRequest;
 }){
   const {t,i18n}=useTranslation(),qc=useQueryClient();
@@ -26,7 +26,7 @@ export function VehicleVisitQuickActionDialog({row,open,onOpenChange,workspace,o
   const claimQuery=useQuery({queryKey:['vehicle_visit','claim_actions',profile?.tenant_id,row?.claim?.id],enabled:open&&!entryId&&!!profile?.tenant_id&&!!row?.claim?.id,
     queryFn:async()=>{const {data,error}=await supabase.from('insurance_claims').select('id,tenant_id,vehicle_id,claim_number,status,estimated_amount,approved_amount').eq('tenant_id',profile!.tenant_id).eq('id',row.claim.id).is('deleted_at',null).single();if(error)throw error;return data;},staleTime:0,retry:false});
   const refresh=async()=>{await Promise.all([qc.invalidateQueries({queryKey:['vehicle_visit']}),qc.invalidateQueries({queryKey:['insurance_claims']})]);};
-  return <Dialog open={open} onOpenChange={value=>{if(saving)return;if(!value&&dirty){setDiscardOpen(true);return;}onOpenChange(value);}}><DialogContent className="max-h-[92dvh] max-w-4xl overflow-y-auto" dir={i18n.dir()}>
+  return <Dialog open={open} onOpenChange={value=>{if(saving)return;if(!value&&dirty){setDiscardOpen(true);return;}onOpenChange(value);}}><DialogContent layout={workspace === "supervisor" ? "safe" : "default"} className={workspace === "supervisor" ? "max-w-4xl overflow-y-auto" : "max-h-[92dvh] max-w-4xl overflow-y-auto"} dir={i18n.dir()}>
     <DialogHeader><DialogTitle>{t('vehicleVisitWorkspace.workflow')} · <bdi>{row?.entry_number||row?.claim?.claim_number||'—'}</bdi></DialogTitle><DialogDescription>{t('vehicleVisitWorkspace.actions')}</DialogDescription></DialogHeader>
     {entryId?<VehicleVisitControlPanel key={entryId} entryId={entryId} compact initialAction={initialAction} supervisor={workspace==='supervisor'} onRequestHandover={onRequestHandover} onRequestWorkOrderStatus={onRequestWorkOrderStatus} onRequestClaimApproval={onRequestClaimApproval}/>:
       row&&<div className="space-y-3">

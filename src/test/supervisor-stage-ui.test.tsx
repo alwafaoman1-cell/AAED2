@@ -37,19 +37,19 @@ beforeEach(async () => {
 });
 afterEach(cleanup);
 describe("in-app compact stage actions", () => {
-  it("opens insurance approval in the current workspace rather than navigating to the insurance site", async () => {
-    m.blocker = "claimApprovalRequired";
+  it("lets the supervisor open approval for the linked insurance claim in the stage workspace", async () => {
+    m.manager = false; m.blocker = "claimApprovalRequired";
     const onApproval = vi.fn(); const { container } = mount({ onRequestClaimApproval: onApproval });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Review insurance approval" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Review insurance approval" }));
-    expect(onApproval).toHaveBeenCalledTimes(1);
+    fireEvent.click(await screen.findByRole("button", { name: "Approve claim" }));
+    expect(onApproval).toHaveBeenCalledExactlyOnceWith("claim");
+    expect(m.advance).not.toHaveBeenCalled();
     expect(container.querySelector('a[href^="/insurance/"]')).toBeNull();
     expect(container.querySelectorAll('details[open]')).toHaveLength(0);
   });
   it("keeps approval unavailable for a role without approval authority", async () => {
     m.manager = false; m.blocker = "claimApprovalRequired"; mount();
-    await waitFor(() => expect(screen.getByRole("button", { name: "Review insurance approval" })).toBeTruthy());
-    expect((screen.getByRole("button", { name: "Review insurance approval" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await screen.findByRole("button", { name: /next stage/i })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Approve claim" })).toBeNull();
   });
   it("preserves responsible user/date, optional notes, exact revision and cloud readback", async () => {
     const fresh = visit();

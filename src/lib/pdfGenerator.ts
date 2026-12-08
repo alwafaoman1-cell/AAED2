@@ -681,23 +681,93 @@ export function generateInspectionPdf(data: InspectionData) {
 }
 
 // ===== QUOTE =====
+function quoteStyles() {
+  return `
+    .quote-page{padding:8mm 9mm 10mm;line-height:1.32}
+    .quote-page .header{gap:4mm;border-bottom-width:2px;padding-bottom:2mm;margin-bottom:2.5mm}
+    .quote-page .company-info{min-width:0;overflow-wrap:anywhere}
+    .quote-page .company-info:has(>img){display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:2.5mm;align-content:start}
+    .quote-page .company-info>img{grid-row:1 / span 3;max-width:26mm!important;max-height:15mm!important;margin:0!important}
+    .quote-page .company-info h1{font-size:16px;line-height:1.25;margin-bottom:.45mm}
+    .quote-page .company-info .en-name{font-size:10.5px;line-height:1.25;margin-bottom:.6mm}
+    .quote-page .company-info .details{font-size:8.7px;line-height:1.27;color:#455469}
+    .quote-page .doc-badge{flex:0 1 auto;align-self:start;min-width:55mm;max-width:44%;padding:1.8mm 3mm}
+    .quote-page .doc-badge .number{font-size:16px;line-height:1.35;margin:.6mm 0;white-space:nowrap}
+    .quote-page.quote-long-number .doc-badge .number{white-space:normal;overflow-wrap:anywhere}
+    .quote-page .doc-badge .date{line-height:1.35}
+    .quote-page .section-title{font-size:11.5px;line-height:1.25;margin:2mm 0 1.1mm}
+    .quote-page .section-title .en{font-size:8.5px;color:#455469}
+    .quote-page .info-grid{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,.65fr);gap:1.4mm 3mm;margin-bottom:2mm}
+    .quote-page .info-row{display:block;min-width:0;padding:.55mm 2mm .7mm;border:1px solid #dfe5ec;border-radius:3px;background:#f8fafc;overflow-wrap:anywhere}
+    .quote-page .info-row .label{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:1mm;min-width:0;font-size:9px;line-height:1.25;color:#455469}
+    .quote-page .info-row .label .en{font-size:8px;color:inherit;white-space:nowrap}
+    .quote-page .info-row .value{display:block;font-size:11px;font-weight:700;margin-top:.45mm}
+    .quote-page .quote-items{table-layout:fixed;border-collapse:collapse;letter-spacing:0;margin:0 0 1mm}
+    .quote-page .quote-items thead th{padding:1.45mm 2mm;font-size:10.5px;vertical-align:middle;background:#20243a}
+    .quote-page .quote-items thead th .en{font-size:8px;line-height:1.2;color:#e3e7f0;letter-spacing:0}
+    .quote-page .quote-items tbody td{padding:1.1mm 2mm;line-height:1.3;vertical-align:middle;border-color:#dfe4ea}
+    .quote-page .quote-items tbody tr:nth-child(even){background:#f7f9fb}
+    .quote-page .quote-index,.quote-page .quote-qty{text-align:center;direction:ltr;font-variant-numeric:tabular-nums}
+    .quote-page .quote-index{color:#455469}
+    .quote-page .quote-description{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}
+    .quote-page .quote-price,.quote-page .quote-line-total{direction:ltr;text-align:right;white-space:nowrap;font-size:12px;line-height:1.25;font-weight:700;color:#172235;font-variant-numeric:tabular-nums}
+    .quote-page .quote-line-total{font-size:12.5px;font-weight:800}
+    .quote-page .currency{white-space:nowrap;font-variant-numeric:tabular-nums}
+    .quote-page .quote-currency-code{font-size:.84em;margin-inline-start:.22em}
+    .quote-page .quote-summary{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(76mm,1fr);gap:3mm;align-items:start;margin-top:2.5mm}
+    .quote-page .totals-box{grid-column:2;grid-row:1;margin:0;width:auto;border-width:1px}
+    .quote-page .totals-row{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:2mm;padding:1.45mm 2.5mm;line-height:1.32;font-size:11px}
+    .quote-page .totals-row .bi{display:block;line-height:1.32}
+    .quote-page .totals-row .bi .ar,.quote-page .totals-row .bi .en{display:block;white-space:nowrap}
+    .quote-page .totals-row .bi .en{font-size:8.5px;line-height:1.3;margin-top:.4mm;color:#455469}
+    .quote-page .totals-row .amount{font-size:12px;font-weight:700;white-space:nowrap}
+    .quote-page .totals-row.total{min-height:0;font-size:12.5px;background:#234e3c}
+    .quote-page .totals-row.total .bi .en{color:#e6f0e8}
+    .quote-page .totals-row.total .amount{font-size:14px}
+    .quote-page .notes-box{grid-column:1;grid-row:1;margin:0;padding:1.5mm 2.2mm;border-right:0;border-inline-start:2px solid currentColor;font-size:9px;line-height:1.4;color:#455469}
+    .quote-page .notes-box strong{font-size:10px;color:#172235}
+    .quote-page .notes-box .quote-term-en{color:#455469}
+    .quote-page .quote-approval{display:flex;justify-content:space-between;gap:10mm;padding-top:6mm;margin-bottom:1.4mm}
+    .quote-page .quote-approval>div{width:48mm;border-top:1px solid #a1acb9;padding-top:1mm;text-align:center;font-size:9px;color:#455469}
+    .quote-page .quote-approval span{display:block;font-family:'Inter',sans-serif;font-size:8px}
+    .quote-page .pdf-signature-stamp{margin-top:2mm}
+    html .page.quote-page .footer{margin-top:2mm!important;position:static!important;padding-top:1mm;color:#536278}
+    .quote-page .quote-watermark{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+    .quote-page .quote-watermark .watermark{max-width:85%;white-space:normal;overflow-wrap:anywhere;text-align:center;font-size:52px;line-height:1.2}
+    .quote-page>.quote-continuation{display:none}
+    .quote-page[data-pdf-continuation]>.quote-continuation{display:flex;align-items:center;justify-content:space-between;gap:4mm;margin-bottom:2.4mm;padding-bottom:1.7mm;border-bottom:2px solid #234e3c;font-size:11px;line-height:1.3;color:#172235}
+    .quote-page .quote-continuation>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:1mm 2.5mm}
+    .quote-page .quote-continuation strong{font-size:13px}
+    .quote-page .quote-page-number{white-space:nowrap}
+  `;
+}
+
 export function getQuoteHtml(data: InvoiceData & { quoteNumber: string }, language?: PdfDocumentLanguage): string {
   // Existing custom schemas have no language contract; explicit English fallback
   // uses this canonical renderer. Default/Arabic callers keep their custom template.
   const custom = language === "en" ? null : tryCustomTemplate("quote", { ...data, ...getTemplateSettings() }, `Quote ${data.quoteNumber}`);
   if (custom) return custom;
   const s = getTemplateSettings();
+  const quoteAmount = (value: number) =>
+    `<span class="currency" dir="ltr">${formatMoney(value, { withSymbol: false })}<span class="quote-currency-code">&nbsp;${escapeHtml(s.currencyCode || "OMR")}</span></span>`;
   const itemsHtml = data.items.map((item, i) => `
     <tr>
-      <td style="text-align:center;color:#888;">${i + 1}</td>
-      <td>${escapeHtml(item.description)}</td>
-      <td style="text-align:center;">${escapeHtml(item.quantity)}</td>
-      <td style="text-align:center;">${omr(item.unitPrice)}</td>
-      <td style="text-align:center;font-weight:600;">${omr(item.total)}</td>
+      <td class="quote-index">${i + 1}</td>
+      <td class="quote-description">${escapeHtml(item.description)}</td>
+      <td class="quote-qty">${escapeHtml(item.quantity)}</td>
+      <td class="quote-price">${quoteAmount(item.unitPrice)}</td>
+      <td class="quote-line-total">${quoteAmount(item.total)}</td>
     </tr>`).join('');
 
-  const body = `<div class="page">
-    ${s.showWatermark ? `<div class="watermark">${escapeHtml(s.companyNameEn)}</div>` : ''}
+  const body = `<div class="page quote-page${data.quoteNumber.length > 20 ? " quote-long-number" : ""}" data-pdf-fixed-form="sales-quote">
+    <header class="quote-continuation" data-pdf-continuation-header>
+      <div><strong>${pdfLanguageLabel("عرض السعر · متابعة", "Quotation · continued", language)}</strong>
+        <bdi dir="ltr">${escapeHtml(data.quoteNumber)}</bdi>
+        <bdi dir="ltr">${escapeHtml(data.date)}</bdi>
+      </div>
+      <span class="quote-page-number">${pdfLanguageLabel("صفحة", "Page", language)} <bdi data-pdf-page-number dir="ltr"></bdi></span>
+    </header>
+    ${s.showWatermark ? `<div class="quote-watermark" data-pdf-flow-decoration aria-hidden="true"><div class="watermark">${escapeHtml(s.companyNameEn)}</div></div>` : ''}
     ${headerHtml(s, 'عرض سعر', 'PRICE QUOTATION', data.quoteNumber, data.date, 'background:linear-gradient(135deg,#2d6a4f,#1b4332);', language)}
 
     ${sectionTitle('معلومات العميل', 'Customer Information', language)}
@@ -708,37 +778,39 @@ export function getQuoteHtml(data: InvoiceData & { quoteNumber: string }, langua
     </div>
 
     ${sectionTitle('تفاصيل العرض', 'Quotation Details', language)}
-    <table><thead><tr>
-      ${th('#', 'No.', 'width:40px;text-align:center;', language)}
+    <table class="quote-items"><colgroup>
+      <col style="width:8mm" /><col /><col style="width:15mm" /><col style="width:34mm" /><col style="width:36mm" />
+    </colgroup><thead><tr>
+      ${th('#', 'No.', 'text-align:center;', language)}
       ${th('الوصف', 'Description', '', language)}
-      ${th('الكمية', 'Qty', 'width:60px;text-align:center;', language)}
-      ${th('السعر', 'Unit Price', 'width:130px;text-align:center;', language)}
-      ${th('المجموع', 'Total', 'width:140px;text-align:center;', language)}
+      ${th('الكمية', 'Qty', 'text-align:center;', language)}
+      ${th('سعر الوحدة قبل الضريبة', 'Unit price excl. VAT', 'text-align:center;', language)}
+      ${th('المجموع قبل الضريبة', 'Line total excl. VAT', 'text-align:center;', language)}
     </tr></thead><tbody>${itemsHtml}</tbody></table>
 
-    <div class="totals-box">
-      <div class="totals-row"><span>${bi('المجموع الفرعي', 'Subtotal', language)}</span><span class="amount">${omr(data.subtotal)}</span></div>
-      <div class="totals-row"><span>${bi(`ضريبة القيمة المضافة (${escapeHtml(s.vatRate)}%)`, `VAT (${escapeHtml(s.vatRate)}%)`, language)}</span><span class="amount">${omr(data.vat)}</span></div>
-      <div class="totals-row total"><span>${bi('الإجمالي', 'Grand Total', language)}</span><span class="amount">${omr(data.total)}</span></div>
+    <div class="quote-closing" data-pdf-keep-together>
+      <div class="quote-summary">
+        <div class="totals-box">
+          <div class="totals-row"><span>${bi('المجموع الفرعي', 'Subtotal', language)}</span><span class="amount">${quoteAmount(data.subtotal)}</span></div>
+          <div class="totals-row"><span>${bi('ضريبة القيمة المضافة', 'VAT', language)}</span><span class="amount">${quoteAmount(data.vat)}</span></div>
+          <div class="totals-row total"><span>${bi('الإجمالي', 'Grand Total', language)}</span><span class="amount">${quoteAmount(data.total)}</span></div>
+        </div>
+        <div class="notes-box">
+          <strong>${pdfLanguageLabel("شروط العرض / Quote Terms &amp; Conditions", "Quote Terms &amp; Conditions", language)}</strong>
+          <div>• ${language === "en" ? "" : "هذا العرض ساري المفعول لمدة 15 يوماً من تاريخ الإصدار. / "}<span class="quote-term-en">This quote is valid for 15 days from the issue date.</span></div>
+          <div>• ${language === "en" ? "" : "الإجمالي النهائي شامل ضريبة القيمة المضافة. / "}<span class="quote-term-en">The grand total includes VAT.</span></div>
+          <div>• ${language === "en" ? "" : "يتم البدء بالعمل بعد اعتماد العرض من قبل العميل. / "}<span class="quote-term-en">Work commences upon customer approval.</span></div>
+        </div>
+      </div>
+      <div class="quote-approval">
+        <div>${language === "en" ? "" : "توقيع العميل"}<span>Customer Signature</span></div>
+        <div>${language === "en" ? "" : "المدير المسؤول"}<span>Authorized Manager</span></div>
+      </div>
+      ${stampSignatureHtml(s, "quote", language)}
+      ${footerHtml(s, language)}
     </div>
-
-    <div class="notes-box">
-      <span class="label-en">Quote Terms &amp; Conditions</span>
-      ${language === "en" ? "" : "<strong>شروط العرض:</strong><br/>"}
-      • ${language === "en" ? "" : "هذا العرض ساري المفعول لمدة 15 يوماً من تاريخ الإصدار. "}<span style="color:#999;font-family:'Inter',sans-serif;">${language === "en" ? "" : "/ "}This quote is valid for 15 days from the issue date.</span><br/>
-      • ${language === "en" ? "" : "الأسعار شاملة ضريبة القيمة المضافة. "}<span style="color:#999;font-family:'Inter',sans-serif;">${language === "en" ? "" : "/ "}Prices are inclusive of VAT.</span><br/>
-      • ${language === "en" ? "" : "يتم البدء بالعمل بعد اعتماد العرض من قبل العميل. "}<span style="color:#999;font-family:'Inter',sans-serif;">${language === "en" ? "" : "/ "}Work commences upon customer approval.</span>
-    </div>
-
-    <div style="margin-top:40px;display:flex;justify-content:space-between;">
-      <div style="text-align:center;width:200px;"><div style="border-top:1px solid #ccc;padding-top:6px;font-size:10.5px;color:#888;">${language === "en" ? "" : "توقيع العميل"}<span style="display:block;font-size:9px;color:#bbb;font-family:'Inter',sans-serif;">Customer Signature</span></div></div>
-      <div style="text-align:center;width:200px;"><div style="border-top:1px solid #ccc;padding-top:6px;font-size:10.5px;color:#888;">${language === "en" ? "" : "المدير المسؤول"}<span style="display:block;font-size:9px;color:#bbb;font-family:'Inter',sans-serif;">Authorized Manager</span></div></div>
-    </div>
-
-    ${stampSignatureHtml(s, "quote", language)}
-    ${footerHtml(s, language)}
   </div>`;
-  return wrapHtml(`Quote ${data.quoteNumber}`, getBaseStyles(s), body, language);
+  return wrapHtml(`Quote ${data.quoteNumber}`, getBaseStyles(s) + quoteStyles(), body, language);
 }
 
 export function generateQuotePdf(data: InvoiceData & { quoteNumber: string }) {
@@ -2003,6 +2075,7 @@ export interface VehicleDeliveryReceiptData {
   workflowRequirementOverrideId?: string;
   receiptNumber: string;
   date: string;
+  time?: string;
   workOrderNumber?: string;
   customerName: string;
   customerPhone?: string;
@@ -2034,17 +2107,20 @@ export interface VehicleDeliveryReceiptData {
   idPhotoDataUrl?: string;
 }
 
-export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData): string {
+export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData, language?: PdfDocumentLanguage): string {
   const s = getTemplateSettings();
+  const text = (ar: string, en: string) => pdfLanguageLabel(ar, en, language);
+  const label = (ar: string, en: string) => lbl(ar, en, language);
+  const section = (ar: string, en: string) => sectionTitle(ar, en, language);
   const recipientLabels: Record<string, string> = {
-    customer: "العميل / Customer",
-    owner: "المالك / Owner",
-    representative: "مندوب عن العميل / Representative",
-    driver: "سائق / Driver",
-    tow_truck: "سائق رافعة / Tow-truck Driver",
-    insurance_representative: "مندوب التأمين / Insurance Representative",
+    customer: text("العميل / Customer", "Customer"),
+    owner: text("المالك / Owner", "Owner"),
+    representative: text("مندوب عن العميل / Representative", "Representative"),
+    driver: text("سائق / Driver", "Driver"),
+    tow_truck: text("سائق رافعة / Tow-truck Driver", "Tow-truck Driver"),
+    insurance_representative: text("مندوب التأمين / Insurance Representative", "Insurance Representative"),
   };
-  const recipientType = recipientLabels[data.recipientType || "customer"] || data.recipientType || "العميل / Customer";
+  const recipientType = recipientLabels[data.recipientType || "customer"] || data.recipientType || recipientLabels.customer;
   const deliveryCompactStyles = `
     <style>
       .vehicle-delivery-page{padding:9mm 11mm 13mm!important;font-size:8.5px!important;line-height:1.28!important}
@@ -2061,60 +2137,61 @@ export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData):
     </style>`;
   const body = `${deliveryCompactStyles}<div class="page vehicle-delivery-page">
     ${s.showWatermark ? `<div class="watermark">${escapeHtml(s.companyNameEn)}</div>` : ''}
-    ${headerHtml(s, 'نموذج خروج وتسليم المركبة', 'VEHICLE EXIT & HANDOVER FORM', data.receiptNumber, data.date, 'background:linear-gradient(135deg,#059669,#047857);')}
+    ${headerHtml(s, 'نموذج خروج وتسليم المركبة', 'VEHICLE EXIT & HANDOVER FORM', data.receiptNumber, data.date, 'background:linear-gradient(135deg,#059669,#047857);', language)}
 
     <div style="background:#f0fdf4;border:1.5px solid #10b981;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:9px;line-height:1.45;">
-      <strong style="color:#047857;">إقرار الخروج والاستلام:</strong>
-      ${escapeHtml(data.declarationAr || 'أقرّ أنا الموقّع أدناه بأنني عاينت المركبة واستلمتها من الورشة بالحالة الموضحة.')}
-      <br/><span dir="ltr" style="display:block;text-align:left;color:#334155;margin-top:2px;">${escapeHtml(data.declarationEn || '')}</span>
-      ${data.workOrderNumber ? `<br/>أمر العمل المرجعي: <strong>${escapeHtml(data.workOrderNumber)}</strong>` : ''}
+      <strong style="color:#047857;">${text("إقرار الخروج والاستلام:", "Exit & handover declaration:")}</strong>
+      ${escapeHtml(language === "en" ? data.declarationEn || "I acknowledge that I received the vehicle in the condition stated." : data.declarationAr || "أقرّ أنا الموقّع أدناه بأنني عاينت المركبة واستلمتها من الورشة بالحالة الموضحة.")}
+      ${language !== "en" && data.declarationEn ? `<br/><span dir="ltr" style="display:block;text-align:left;color:#334155;margin-top:2px;">${escapeHtml(data.declarationEn)}</span>` : ""}
+      ${data.workOrderNumber ? `<br/>${text("أمر العمل المرجعي:", "Reference work order:")} <strong>${escapeHtml(data.workOrderNumber)}</strong>` : ""}
     </div>
 
-    ${data.workflowRequirementOverrideId ? `<div class="notes-box" style="border-color:#b7791f;background:#fffbeb;">${lbl('استثناء سير عمل موثق؛ الحقول والتواقيع غير المسجلة بقيت فارغة.', 'Documented workflow exception; unrecorded fields and signatures remain blank.')}</div>` : ''}
-    ${sectionTitle('بيانات المركبة', 'Vehicle Information')}
+    ${data.workflowRequirementOverrideId ? `<div class="notes-box" style="border-color:#b7791f;background:#fffbeb;">${label('استثناء سير عمل موثق؛ الحقول والتواقيع غير المسجلة بقيت فارغة.', 'Documented workflow exception; unrecorded fields and signatures remain blank.')}</div>` : ''}
+    ${section('بيانات المركبة', 'Vehicle Information')}
     <div class="info-grid">
-      <div class="info-row">${lbl('نوع المركبة:', 'Vehicle')}<span class="value">${escapeHtml(data.vehicleType)} ${escapeHtml(data.model || '')}</span></div>
-      <div class="info-row">${lbl('سنة الصنع:', 'Year')}<span class="value">${escapeHtml(data.year || '-')}</span></div>
-      <div class="info-row">${lbl('رقم اللوحة:', 'Plate')}<span class="value">${escapeHtml(data.plateNumber)}</span></div>
-      <div class="info-row">${lbl('رقم الهيكل:', 'VIN')}<span class="value">${escapeHtml(data.vin || '-')}</span></div>
-      <div class="info-row">${lbl('اللون:', 'Color')}<span class="value">${escapeHtml(data.color || '-')}</span></div>
-      <div class="info-row">${lbl('قراءة العداد عند التسليم:', 'Mileage Out')}<span class="value">${escapeHtml(data.mileageOut || '-')}</span></div>
-      <div class="info-row">${lbl('حالة المركبة عند الخروج:', 'Exit Condition')}<span class="value">${escapeHtml(data.vehicleCondition || 'تمت المعاينة / Inspected')}</span></div>
+      <div class="info-row">${label('نوع المركبة:', 'Vehicle')}<span class="value">${escapeHtml(data.vehicleType)} ${escapeHtml(data.model || '')}</span></div>
+      <div class="info-row">${label('سنة الصنع:', 'Year')}<span class="value">${escapeHtml(data.year || '-')}</span></div>
+      <div class="info-row">${label('رقم اللوحة:', 'Plate')}<span class="value">${escapeHtml(data.plateNumber)}</span></div>
+      <div class="info-row">${label('رقم الهيكل:', 'VIN')}<span class="value">${escapeHtml(data.vin || '-')}</span></div>
+      <div class="info-row">${label('اللون:', 'Color')}<span class="value">${escapeHtml(data.color || '-')}</span></div>
+      <div class="info-row">${label('قراءة العداد عند التسليم:', 'Mileage Out')}<span class="value">${escapeHtml(data.mileageOut || '-')}</span></div>
+      <div class="info-row">${label('حالة المركبة عند الخروج:', 'Exit Condition')}<span class="value">${escapeHtml(data.vehicleCondition || "—")}</span></div>
     </div>
 
-    ${sectionTitle('بيانات المستلم وعملية الخروج', 'Recipient & Exit Details')}
+    ${section('بيانات المستلم وعملية الخروج', 'Recipient & Exit Details')}
     <div class="info-grid">
-      <div class="info-row">${lbl('اسم العميل:', 'Customer Name')}<span class="value">${escapeHtml(data.customerName)}</span></div>
-      <div class="info-row">${lbl('هاتف العميل:', 'Phone')}<span class="value">${escapeHtml(data.customerPhone || '-')}</span></div>
-      <div class="info-row">${lbl('صفة المستلم:', 'Recipient Type')}<span class="value">${escapeHtml(recipientType)}</span></div>
-      <div class="info-row">${lbl('اسم المستلم:', 'Receiver')}<span class="value">${escapeHtml((data.receiverName ?? data.customerName) || '—')}</span></div>
-      <div class="info-row">${lbl('هاتف المستلم:', 'Receiver Phone')}<span class="value">${escapeHtml(data.receiverPhone || data.customerPhone || '-')}</span></div>
-      <div class="info-row">${lbl('رقم هوية المستلم:', 'Receiver ID')}<span class="value">${escapeHtml(data.receiverIdNumber || '-')}</span></div>
-      <div class="info-row">${lbl('العلاقة/الصفة:', 'Relationship')}<span class="value">${escapeHtml(data.receiverRelationship || '-')}</span></div>
-      <div class="info-row">${lbl('تاريخ التسليم:', 'Delivery Date')}<span class="value">${escapeHtml(data.date)}</span></div>
-      <div class="info-row">${lbl('موظف الخروج:', 'Workshop Representative')}<span class="value">${escapeHtml(data.workshopRepresentative || '-')}</span></div>
+      <div class="info-row">${label('اسم العميل:', 'Customer Name')}<span class="value">${escapeHtml(data.customerName)}</span></div>
+      <div class="info-row">${label('هاتف العميل:', 'Phone')}<span class="value">${escapeHtml(data.customerPhone || '-')}</span></div>
+      <div class="info-row">${label('صفة المستلم:', 'Recipient Type')}<span class="value">${escapeHtml(recipientType)}</span></div>
+      <div class="info-row">${label('اسم المستلم:', 'Receiver')}<span class="value">${escapeHtml((data.receiverName ?? data.customerName) || '—')}</span></div>
+      <div class="info-row">${label('هاتف المستلم:', 'Receiver Phone')}<span class="value">${escapeHtml(data.receiverPhone || '-')}</span></div>
+      <div class="info-row">${label('رقم هوية المستلم:', 'Receiver ID')}<span class="value">${escapeHtml(data.receiverIdNumber || '-')}</span></div>
+      <div class="info-row">${label('العلاقة/الصفة:', 'Relationship')}<span class="value">${escapeHtml(data.receiverRelationship || '-')}</span></div>
+      <div class="info-row">${label('تاريخ التسليم:', 'Delivery Date')}<span class="value">${escapeHtml(data.date)}</span></div>
+      ${data.time ? `<div class="info-row">${label("وقت التسليم (توقيت عُمان):", "Delivery time (Oman)")}<span class="value" dir="ltr">${escapeHtml(data.time)}</span></div>` : ""}
+      <div class="info-row">${label('موظف الخروج:', 'Workshop Representative')}<span class="value">${escapeHtml(data.workshopRepresentative || '-')}</span></div>
     </div>
 
-    ${data.workSummary ? `${sectionTitle('ملخص الأعمال المنفذة', 'Work Summary')}
+    ${data.workSummary ? `${section('ملخص الأعمال المنفذة', 'Work Summary')}
     <div class="notes-box" style="white-space:pre-wrap;">${escapeHtml(data.workSummary)}</div>` : ''}
 
-    ${data.partsReplaced ? `${sectionTitle('القطع المستبدلة', 'Parts Replaced')}
+    ${data.partsReplaced ? `${section('القطع المستبدلة', 'Parts Replaced')}
     <div class="notes-box" style="white-space:pre-wrap;">${escapeHtml(data.partsReplaced)}</div>` : ''}
 
-    ${data.warrantyNotes ? `${sectionTitle('الضمان والملاحظات', 'Warranty & Notes')}
+    ${data.warrantyNotes ? `${section('الضمان والملاحظات', 'Warranty & Notes')}
     <div class="notes-box" style="background:#fef3c7;border-color:#f59e0b;white-space:pre-wrap;">${escapeHtml(data.warrantyNotes)}</div>` : ''}
 
-    ${data.satisfactionNotes ? `<div class="notes-box" style="background:#eff6ff;border-color:#3b82f6;white-space:pre-wrap;"><strong>ملاحظات العميل عن الرضا:</strong> ${escapeHtml(data.satisfactionNotes)}</div>` : ''}
+    ${data.satisfactionNotes ? `<div class="notes-box" style="background:#eff6ff;border-color:#3b82f6;white-space:pre-wrap;"><strong>${text("ملاحظات العميل عن الرضا:", "Customer satisfaction notes:")}</strong> ${escapeHtml(data.satisfactionNotes)}</div>` : ''}
 
     ${data.idPhotoDataUrl ? `
-      ${sectionTitle('صورة هوية المستلم', 'Receiver ID')}
+      ${section('صورة هوية المستلم', 'Receiver ID')}
       <div style="text-align:center;margin:6px 0;">
         <img src="${safePdfImageSrc(data.idPhotoDataUrl)}" alt="id" style="max-width:55%;max-height:180px;border:1px solid #ddd;border-radius:8px;" />
       </div>
     ` : ''}
 
     ${(data.deliveryPhotoUrls || []).length ? `
-      ${sectionTitle('صور المركبة عند الخروج', 'Vehicle Photos at Exit')}
+      ${section('صور المركبة عند الخروج', 'Vehicle Photos at Exit')}
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:5px 0;break-inside:avoid;page-break-inside:avoid;">
         ${(data.deliveryPhotoUrls || []).slice(0, 4).map((url) => `<img src="${safePdfImageSrc(url)}" alt="exit" style="width:100%;height:58px;object-fit:cover;border:1px solid #cbd5e1;border-radius:4px;"/>`).join('')}
       </div>
@@ -2124,18 +2201,18 @@ export function getVehicleDeliveryReceiptHtml(data: VehicleDeliveryReceiptData):
       <div style="text-align:center;flex:1;">
         ${data.signatureDataUrl ? `<img src="${safePdfImageSrc(data.signatureDataUrl)}" alt="sig" style="max-height:32px;display:block;margin:0 auto 3px;" />` : ''}
         <div style="border-top:1px solid #444;padding-top:4px;font-size:8.5px;color:#444;font-weight:600;">
-          توقيع المستلم<br/><span style="font-size:9px;color:#888;font-family:'Inter',sans-serif;">Receiver Signature</span>
+          ${text("توقيع المستلم", "Receiver Signature")}
         </div>
       </div>
       <div style="text-align:center;flex:1;">
         <div style="border-top:1px solid #444;padding-top:4px;font-size:8.5px;color:#444;font-weight:600;margin-top:16px;">
-          ${escapeHtml(data.workshopRepresentative || 'مندوب الورشة')}<br/><span style="font-size:9px;color:#888;font-family:'Inter',sans-serif;">Workshop Representative</span>
+          ${escapeHtml(data.workshopRepresentative || text("مندوب الورشة", "Workshop Representative"))}
         </div>
       </div>
     </div>
 
-    ${stampSignatureHtml(s, "voucher")}
-    ${footerHtml(s)}
+    ${stampSignatureHtml(s, "voucher", language)}
+    ${footerHtml(s, language)}
   </div>`;
-  return wrapHtml(`Vehicle Handover ${data.receiptNumber}`, getBaseStyles(s), body);
+  return wrapHtml(`${text("محضر تسليم المركبة", "Vehicle Handover")} ${data.receiptNumber}`, getBaseStyles(s), body, language);
 }

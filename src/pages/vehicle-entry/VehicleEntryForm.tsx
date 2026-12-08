@@ -11,6 +11,7 @@ import {VehicleEntryIdentityStep} from "@/components/vehicle-entry/VehicleEntryI
 import {VehicleEntryConditionStep} from "@/components/vehicle-entry/VehicleEntryConditionStep";
 import {VehicleEntryReviewStep} from "@/components/vehicle-entry/VehicleEntryReviewStep";
 import {VehicleEntryExtraction} from "@/components/vehicle-entry/VehicleEntryExtraction";
+import { SupervisorVehicleIntakeForm } from "@/components/supervisor/SupervisorVehicleIntakeForm";
 import WorkflowRequirementsBanner from "@/components/WorkflowRequirementsBanner";
 import "@/lib/i18n/vehicleIntakeWizard";
 import "@/lib/i18n/vehicleVisitWorkspace";
@@ -30,6 +31,7 @@ export default function VehicleEntryForm({workspace,onBusyChange,sourceClaimId,o
   if(editor.needsSource && (!editor.sourceReady || editor.source.data?.existingEntryId)) return <p role="status" className="p-8 text-center">{t("vehicleIntakeWizard.loading")}</p>;
   if(isEdit && detail.isLoading) return <p role="status" className="p-8 text-center">{t("vehicleIntakeWizard.loading")}</p>;
   if(isEdit && (detail.error || !detail.data)) return <p role="alert" className="p-8 text-destructive">{t("vehicleIntakeWizard.saveFailed")}: {detail.error?.message}</p>;
+  if (workspace === "supervisor") return <SupervisorVehicleIntakeForm key={editor.form.id || "new"} editor={editor} closed={closed} actionBarRef={actionBarRef} />;
   return <div className="space-y-5 pb-12" dir={i18n.language.startsWith("ar")?"rtl":"ltr"}>
     <WorkflowRequirementsBanner {...editor.workflowRequirements} />
     <header className="flex flex-wrap items-center justify-between gap-3">
@@ -37,7 +39,7 @@ export default function VehicleEntryForm({workspace,onBusyChange,sourceClaimId,o
         {form.entry_number && <p className="font-mono font-semibold" dir="ltr">{form.entry_number}</p>}
         <p className="mt-1 text-sm text-muted-foreground">{t("vehicleIntakeWizard.step",{current:step})}</p>
       </div>
-      {workspace !== "supervisor" && !onSaved && <Button type="button" variant="outline" onClick={()=>navigate(editor.centerPath)}>{t("vehicleIntakeWizard.back")}</Button>}
+      {!onSaved && <Button type="button" variant="outline" onClick={()=>navigate(editor.centerPath)}>{t("vehicleIntakeWizard.back")}</Button>}
     </header>
     <nav aria-label={t("vehicleIntakeWizard.title")} className="grid grid-cols-2 gap-2 lg:grid-cols-4">
       {stages.map((label,index)=><Button key={label} type="button" variant={step===index+1?"default":"outline"} aria-current={step===index+1?"step":undefined} disabled={saving || index+1>step} onClick={()=>setStep(index+1)} className="h-auto min-h-12 justify-start gap-2 whitespace-normal text-start">

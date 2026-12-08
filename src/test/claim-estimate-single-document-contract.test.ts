@@ -7,12 +7,12 @@ const root = process.cwd();
 const read = (relativePath: string) => readFileSync(path.join(root, relativePath), "utf8");
 
 describe("single repair-estimate document lifecycle", () => {
-  it("stores one canonical estimate object while retaining timestamped archives for other documents", () => {
+  it("retains estimate revisions without overwriting issued files", () => {
     const source = read("src/lib/uploadHtmlAsPdf.ts");
 
     expect(source).toContain('opts.category === "claim_estimate"');
-    expect(source).toContain("current-estimate.pdf");
-    expect(source).toContain("upsert: isCanonicalEstimate");
+    expect(source).toContain("estimate-${contentHash}.pdf");
+    expect(source).toContain("upsert: false");
     expect(source).toContain("recordClaimEstimateDocument");
     expect(source).toContain("/${stamp}-${safeName}.pdf`");
   });
@@ -48,7 +48,8 @@ describe("single repair-estimate document lifecycle", () => {
 
     expect(detail).toContain("<ClaimEstimateStatusBadge claim={existing}");
     expect(list).toContain("<ClaimEstimateStatusBadge claim={c} compact");
-    expect(detail).toContain("(existing as any)?.claim_estimate_number || computedClaimEstimateNumber");
+    expect(detail).toContain("prepareClaimEstimateNumber");
+    expect(detail).not.toContain("computedClaimEstimateNumber");
     expect(detail).toContain('claimEstimateLifecycle.status === "modified_after_send"');
     expect(detail).toContain("await markClaimEstimateSent(id)");
     expect(email).toContain("onEstimateSent?: () => Promise<void>");

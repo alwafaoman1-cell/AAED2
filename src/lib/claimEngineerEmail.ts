@@ -6,6 +6,23 @@ export const CLAIM_ENGINEER_EMAIL_LIMIT_BYTES = 20 * 1024 * 1024;
 export const CLAIM_ENGINEER_TECHNICAL_PDF_LIMIT_BYTES = 3 * 1024 * 1024;
 export const CLAIM_ENGINEER_GENERATED_PDF_LIMIT_BYTES = 3 * 1024 * 1024;
 export const CLAIM_ENGINEER_GENERATED_TOTAL_LIMIT_BYTES = 8 * 1024 * 1024;
+export const CLAIM_ENGINEER_TEMPORARY_MAX_FILES = 20;
+const temporaryMimeTypes = {
+  pdf: "application/pdf",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+} as const;
+export const CLAIM_ENGINEER_TEMPORARY_ACCEPT = Object.keys(temporaryMimeTypes).map(extension => `.${extension}`).join(",");
+type TemporaryAttachmentMime = typeof temporaryMimeTypes[keyof typeof temporaryMimeTypes];
+
+export interface ClaimEngineerTemporaryAttachment {
+  fileName: string;
+  mimeType: TemporaryAttachmentMime;
+  base64: string;
+  sha256: string;
+}
 
 export interface ClaimEngineerEmailAttachment {
   id: string;
@@ -29,7 +46,7 @@ export interface ClaimEngineerGeneratedDocument {
   sourceHash: string;
   fileName: string;
   mimeType: "application/pdf";
-  renderer: "vehicle_entry" | "technical_declaration" | "work_order" | "claim_estimate" | "estimate" | "quote" | "insurance_invoice";
+  renderer: "vehicle_entry" | "technical_declaration" | "inspection_report" | "work_order" | "claim_estimate" | "estimate" | "quote" | "insurance_invoice";
   data: Record<string, unknown>;
   defaultSelected: boolean;
 }
@@ -67,6 +84,7 @@ export interface ClaimEngineerEmailPacket {
   templateId?: ClaimEngineerEmailTemplateId;
   recipientMode?: ClaimEngineerEmailRecipientMode;
   ownerTestAllowed?: boolean;
+  supportsTemporaryAttachments?: boolean;
   statusSummary?: { key: string; label: string; value: string | number | null; source: string }[];
 }
 
@@ -94,8 +112,8 @@ export type SendClaimEngineerEmailResult = {
 } | ClaimEngineerEmailFailure;
 
 async function invokePacketAction<T>(body: Record<string, unknown>): Promise<T> {
-  // Original attachments stay in Storage. Only their authorized server IDs and
-  // PDFs newly rendered from saved versions cross this browser/API boundary.
+  // Saved originals are sent by authorized server IDs. Generated PDFs and
+  // explicitly chosen temporary files carry their bytes only on send.
   const { data, error } = await supabase.functions.invoke("unified-message-send", { body });
   if (!error && data && typeof data.ok === "boolean") return data as T;
   const response = error?.context;
@@ -127,9 +145,12 @@ export function sendClaimEngineerEmail(args: {
   recipientMode?: ClaimEngineerEmailRecipientMode;
   confirmOwnerTest?: boolean;
   generatedPdfs?: ClaimEngineerGeneratedPdf[];
+  temporaryAttachments?: ClaimEngineerTemporaryAttachment[];
 }) {
+  const includesTemporaryFiles = !!args.temporaryAttachments?.length;
   return invokePacketAction<SendClaimEngineerEmailResult>({
-    action: "send_claim_engineer_email", claim_id: args.claimId, entry_id: args.entryId,
+    action: includesTemporaryFiles ? "send_claim_engineer_email_with_temporary_attachments" : "send_claim_engineer_email",
+    claim_id: args.claimId, entry_id: args.entryId,
     language: args.language, context_hash: args.contextHash,
     selected_attachment_ids: args.selectedAttachmentIds, note: args.note,
     ...(args.technicalPdf ? { technical_pdf: args.technicalPdf } : {}),
@@ -137,6 +158,7 @@ export function sendClaimEngineerEmail(args: {
     ...(args.recipientMode ? { recipient_mode: args.recipientMode } : {}),
     ...(args.recipientMode === "owner_test" ? { test_mode: true, confirm_owner_test: args.confirmOwnerTest === true } : {}),
     ...(args.generatedPdfs ? { generated_pdfs: args.generatedPdfs } : {}),
+    ...(includesTemporaryFiles ? { temporary_attachments: args.temporaryAttachments } : {}),
   });
 }
 
@@ -150,13 +172,31 @@ export async function encodeClaimEngineerGeneratedPdf(blob: Blob, document: Pick
   return { id: document.id, ...await encodePdf(blob, document.sourceHash) };
 }
 
+export function claimEngineerTemporaryAttachmentMime(file: Pick<File, "name" | "type">): TemporaryAttachmentMime | undefined {
+  const extension = file.name.match(/\.(pdf|jpe?g|png|webp)$/i)?.[1].toLowerCase() as keyof typeof temporaryMimeTypes | undefined;
+  const mime = extension && temporaryMimeTypes[extension];
+  return mime && (!file.type || file.type === "application/octet-stream" || file.type === mime) ? mime : undefined;
+}
+
+export async function encodeClaimEngineerTemporaryAttachment(file: File): Promise<ClaimEngineerTemporaryAttachment> {
+  const mimeType = claimEngineerTemporaryAttachmentMime(file);
+  if (!mimeType || !file.size) throw new Error("claim_email_temporary_attachment_invalid");
+  if (file.size > CLAIM_ENGINEER_GENERATED_TOTAL_LIMIT_BYTES) throw new Error("claim_email_too_large");
+  return { fileName: file.name, mimeType, ...await encodeAttachment(file) };
+}
+
 async function encodePdf(blob: Blob, sourceHash: string): Promise<ClaimEngineerTechnicalPdf> {
+  return { sourceHash, ...await encodeAttachment(blob) };
+}
+
+async function encodeAttachment(blob: Blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (bytes.byteLength !== blob.size) throw new Error("claim_email_attachment_changed");
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const sha256 = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-  return { sourceHash, base64: btoa(binary), sha256 };
+  return { base64: btoa(binary), sha256 };
 }
 
 export function confirmedClaimEngineerEmailSent(result: SendClaimEngineerEmailResult): boolean {

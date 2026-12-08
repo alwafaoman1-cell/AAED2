@@ -4,6 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { isUuid } from "@/lib/uuid";
 import { getCurrentTenantId } from "@/lib/cloud/createCloudStore";
 import { vehicleHandoverWriteError } from "@/lib/i18n/vehicleHandoverLinks";
+import { getLinkedVehicleVisit } from "@/lib/vehicleVisitLifecycle";
 import i18n from "@/i18n";
 import { intakeReceiptError } from "@/lib/vehicleIntakeReceiptErrors";
 
@@ -18,11 +19,24 @@ export type VehicleHandoverRecipientType =
 export type VehicleHandoverStatus = "draft" | "finalized" | "cancelled";
 export type VehicleHandoverSignatureMethod = "electronic" | "paper";
 
+type HandoverSnapshotField = "workOrderNumber" | "customerName" | "customerPhone" | "customerIdNumber"
+  | "vehicleType" | "model" | "year" | "plateNumber" | "vin" | "color" | "mileageOut" | "workSummary"
+  | "partsReplaced" | "warrantyNotes";
+type HandoverDocumentSnapshot = { version: 1 } & {
+  [Field in HandoverSnapshotField]?: VehicleDeliveryReceiptData[Field] | null;
+};
+
 export interface VehicleDeliveryReceiptDraft {
   workflowRequirementOverrideId?: string | null;
   custodyReceiptId?: string | null;
   legacyReceiptReason?: string | null;
   recordId?: string | null;
+  visitId?: string | null;
+  requiresVisitLink?: boolean;
+  linkTargetVisitId?: string | null;
+  updatedAt?: string | null;
+  reviewReturnId?: string | null;
+  documentSnapshot?: HandoverDocumentSnapshot;
   receiptNumber?: string | null;
   status?: VehicleHandoverStatus | null;
   date?: string | null;
@@ -90,6 +104,12 @@ function rowToDraft(row: any): VehicleDeliveryReceiptDraft {
     custodyReceiptId: snapshot.custodyReceiptId || null,
     legacyReceiptReason: snapshot.legacyReceiptReason || null,
     recordId: row.id,
+    visitId: row.vehicle_entry_id ?? null,
+    updatedAt: row.updated_at ?? null,
+    reviewReturnId: row.review_return_id ?? null,
+    documentSnapshot: row.status !== "draft" && snapshot.documentSnapshot?.version === 1
+      ? snapshot.documentSnapshot as HandoverDocumentSnapshot
+      : undefined,
     receiptNumber: row.receipt_number,
     status: row.status,
     date: getDeliveredDateInputValue(row.delivered_at),
@@ -99,6 +119,7 @@ function rowToDraft(row: any): VehicleDeliveryReceiptDraft {
     receiverPhone: row.recipient_phone,
     receiverIdNumber: row.recipient_id_number,
     receiverRelationship: row.recipient_relationship,
+    customerIdNumber: snapshot.customerIdNumber || null,
     mileageOut: row.mileage_out,
     vehicleCondition: row.vehicle_condition,
     workshopRepresentative: row.workshop_representative,
@@ -148,22 +169,67 @@ export async function loadVehicleDeliveryVisitId(ref: DeliveryReceiptWorkOrderRe
   return (await findDeliveryReceiptWorkOrder(ref))?.vehicle_entry_id || null;
 }
 
+interface DeliveryDraftQuery {
+  eq(field: string, value: string): DeliveryDraftQuery;
+  is(field: string, value: null): DeliveryDraftQuery;
+  select(fields: string): DeliveryDraftQuery;
+  limit(size: number): DeliveryDraftQuery;
+  maybeSingle(): PromiseLike<{ data: Record<string, unknown> | null; error: unknown }>;
+}
+
+function scopeUnlinkedDeliveryDraft(query: DeliveryDraftQuery, order: DeliveryReceiptWorkOrderRow) {
+  const draft = query.eq("tenant_id", order.tenant_id).eq("work_order_id", order.id)
+    .eq("vehicle_id", order.vehicle_id).eq("status", "draft").is("review_return_id", null);
+  const customer = order.customer_id ? draft.eq("customer_id", order.customer_id) : draft.is("customer_id", null);
+  const claim = order.claim_id ? customer.eq("claim_id", order.claim_id) : customer.is("claim_id", null);
+  return claim.is("vehicle_entry_id", null);
+}
+
+async function findUnlinkedDeliveryDraft(order: DeliveryReceiptWorkOrderRow, recordId?: string) {
+  const select = supabase.from("vehicle_handover_records" as any).select("*") as unknown as DeliveryDraftQuery;
+  const query = scopeUnlinkedDeliveryDraft(select, order);
+  const found = await (recordId ? query.eq("id", recordId) : query.limit(1)).maybeSingle();
+  if (found.error && !isMissingHandoverTable(found.error)) throw vehicleHandoverWriteError(found.error);
+  return found.data;
+}
+
+async function confirmCanonicalDeliveryVisit(order: DeliveryReceiptWorkOrderRow) {
+  if (!order.vehicle_entry_id || !isUuid(order.vehicle_entry_id)) return null;
+  const linked = await getLinkedVehicleVisit("work_order", order.id);
+  return linked?.entryId === order.vehicle_entry_id && !linked.reviewReason
+    && linked.stage !== "needs_review" && linked.stage !== "cancelled" ? order.vehicle_entry_id : null;
+}
+
+function pendingVisitLinkError() {
+  return vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_DRAFT_VISIT_LINK_REQUIRED" });
+}
+
 export async function loadVehicleDeliveryReceiptDraft(
   ref: DeliveryReceiptWorkOrderRef,
 ): Promise<VehicleDeliveryReceiptDraft | null> {
   const row = await findDeliveryReceiptWorkOrder(ref);
   if (!row) return null;
-  const handover = await supabase
+  const query = supabase
     .from("vehicle_handover_records" as any)
     .select("*")
     .eq("tenant_id", row.tenant_id)
     .eq("work_order_id", row.id)
+    .is("review_return_id", null)
     .in("status", ["draft", "finalized"])
     .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(1);
+  const handover = await (row.vehicle_entry_id ? query.eq("vehicle_entry_id", row.vehicle_entry_id)
+    : query.is("vehicle_entry_id", null)).maybeSingle();
   if (!handover.error && handover.data) return rowToDraft(handover.data);
   if (handover.error && !isMissingHandoverTable(handover.error)) throw vehicleHandoverWriteError(handover.error);
+  if (!handover.error && row.vehicle_entry_id && isUuid(row.vehicle_entry_id)) {
+    const legacy = await findUnlinkedDeliveryDraft(row);
+    if (legacy) {
+      const visitId = await confirmCanonicalDeliveryVisit(row);
+      if (!visitId) throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_VISIT_CONFLICT" });
+      return { ...rowToDraft(legacy), requiresVisitLink: true, linkTargetVisitId: visitId };
+    }
+  }
 
   // Compatibility read only: old deployments stored the draft in job_orders.metadata.
   const metadata = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
@@ -172,6 +238,43 @@ export async function loadVehicleDeliveryReceiptDraft(
   const saved = metadata[DELIVERY_RECEIPT_METADATA_KEY];
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) return null;
   return saved as VehicleDeliveryReceiptDraft;
+}
+
+export async function linkLegacyVehicleDeliveryReceiptDraft(
+  ref: DeliveryReceiptWorkOrderRef,
+  draft: VehicleDeliveryReceiptDraft,
+): Promise<VehicleDeliveryReceiptDraft> {
+  if (!draft.requiresVisitLink || !draft.recordId || !isUuid(draft.recordId)
+    || draft.status !== "draft" || draft.visitId !== null || draft.reviewReturnId
+    || !draft.linkTargetVisitId || !draft.updatedAt) throw pendingVisitLinkError();
+
+  const order = await findDeliveryReceiptWorkOrder(ref);
+  if (!order || order.vehicle_entry_id !== draft.linkTargetVisitId || !await confirmCanonicalDeliveryVisit(order)) {
+    throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_VISIT_CONFLICT" });
+  }
+
+  const unconfirmed = { message: "VEHICLE_HANDOVER_DRAFT_VISIT_LINK_UNCONFIRMED" };
+  const before = await findUnlinkedDeliveryDraft(order, draft.recordId);
+  if (!before || before.updated_at !== draft.updatedAt) {
+    throw vehicleHandoverWriteError(unconfirmed);
+  }
+
+  // The authenticated database trigger resolves and audits the canonical visit.
+  // Passing a visit ID here would bypass its audit when the order is already linked.
+  const update = supabase.from("vehicle_handover_records" as any)
+    .update({ vehicle_entry_id: null }) as unknown as DeliveryDraftQuery;
+  const linked = await scopeUnlinkedDeliveryDraft(update, order)
+    .eq("id", draft.recordId).eq("updated_at", draft.updatedAt).select("*").maybeSingle();
+  if (linked.error) throw vehicleHandoverWriteError(linked.error);
+
+  const saved = linked.data;
+  const changedFields = new Set(["vehicle_entry_id", "visit_number", "updated_at", "updated_by"]);
+  if (!saved || saved.id !== draft.recordId || saved.vehicle_entry_id !== draft.linkTargetVisitId
+    || Object.entries(before).some(([field, value]) => !changedFields.has(field)
+      && JSON.stringify(saved[field]) !== JSON.stringify(value))) {
+    throw vehicleHandoverWriteError(unconfirmed);
+  }
+  return rowToDraft(saved);
 }
 
 export async function listVehicleHandoverHistory(
@@ -197,8 +300,16 @@ export async function saveVehicleDeliveryReceiptDraft(
   ref: DeliveryReceiptWorkOrderRef,
   draft: VehicleDeliveryReceiptDraft,
 ): Promise<VehicleDeliveryReceiptDraft> {
+  if (draft.requiresVisitLink) throw pendingVisitLinkError();
   const row = await findDeliveryReceiptWorkOrder(ref);
   if (!row) throw new Error("أمر العمل غير موجود في Supabase");
+  if (draft.reviewReturnId || (draft.visitId && draft.visitId !== row.vehicle_entry_id)) {
+    throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_VISIT_CONFLICT" });
+  }
+  if (row.vehicle_entry_id && isUuid(row.vehicle_entry_id) && (!draft.recordId || draft.visitId !== row.vehicle_entry_id)
+    && await findUnlinkedDeliveryDraft(row, draft.recordId || undefined)) {
+    throw pendingVisitLinkError();
+  }
 
   const { data: authData } = await supabase.auth.getUser();
   const deliveryDate = getDeliveredDateInputValue(draft.date);
@@ -240,21 +351,32 @@ export async function saveVehicleDeliveryReceiptDraft(
     updated_by: authData.user?.id || null,
   };
 
-  const existingDraftRow = draft.recordId ? null : await supabase
+  const draftQuery = draft.recordId ? null : supabase
     .from("vehicle_handover_records" as any)
     .select("id")
     .eq("tenant_id", row.tenant_id)
     .eq("work_order_id", row.id)
+    .is("review_return_id", null)
     .eq("status", "draft")
-    .limit(1)
-    .maybeSingle();
+    .limit(1);
+  const existingDraftRow = draftQuery ? await (row.vehicle_entry_id
+    ? draftQuery.eq("vehicle_entry_id", row.vehicle_entry_id)
+    : draftQuery.is("vehicle_entry_id", null)).maybeSingle() : null;
+  if (existingDraftRow?.error && !isMissingHandoverTable(existingDraftRow.error)) {
+    throw vehicleHandoverWriteError(existingDraftRow.error);
+  }
   const existingId = draft.recordId || (existingDraftRow?.data as any)?.id;
 
-  const handover = existingId
-    ? await supabase.from("vehicle_handover_records" as any).update(payload).eq("id", existingId).eq("status", "draft").select("*").single()
+  const update = existingId ? supabase.from("vehicle_handover_records" as any).update(payload)
+    .eq("id", existingId).eq("tenant_id", row.tenant_id).eq("work_order_id", row.id)
+    .is("review_return_id", null).eq("status", "draft") : null;
+  const handover = update
+    ? await (row.vehicle_entry_id ? update.eq("vehicle_entry_id", row.vehicle_entry_id)
+      : update.is("vehicle_entry_id", null)).select("*").single()
     : await supabase.from("vehicle_handover_records" as any).insert({ ...payload, created_by: authData.user?.id || null }).select("*").single();
   if (!handover.error && handover.data) return rowToDraft(handover.data);
-  if (handover.error && !isMissingHandoverTable(handover.error)) throw vehicleHandoverWriteError(handover.error);
+  if (!handover.error) throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_SAVE_UNCONFIRMED" });
+  if (!isMissingHandoverTable(handover.error)) throw vehicleHandoverWriteError(handover.error);
 
   // Compatibility fallback until the SSOT migration reaches the target environment.
   const metadata = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
@@ -265,7 +387,7 @@ export async function saveVehicleDeliveryReceiptDraft(
     savedAt: new Date().toISOString(),
     savedBy: authData.user?.id || null,
   };
-  const { error } = await supabase
+  const { data: verified, error } = await supabase
     .from("job_orders")
     .update({
       metadata: {
@@ -274,8 +396,12 @@ export async function saveVehicleDeliveryReceiptDraft(
       } as never,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", row.id);
+    .eq("id", row.id)
+    .eq("tenant_id", row.tenant_id)
+    .select("id")
+    .maybeSingle();
   if (error) throw error;
+  if (verified?.id !== row.id) throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_SAVE_UNCONFIRMED" });
   return saved;
 }
 
@@ -289,12 +415,18 @@ export async function finalizeVehicleDeliveryReceipt(
   }
   const { data, error } = await supabase.rpc("finalize_vehicle_handover" as any, { p_record_id: saved.recordId } as any);
   if (error) throw String(error.message).includes("CUSTODY_") ? intakeReceiptError(error) : vehicleHandoverWriteError(error);
+  const finalized = data as any;
+  if (finalized?.id !== saved.recordId || finalized.status !== "finalized") {
+    throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_FINALIZATION_UNCONFIRMED" });
+  }
   return rowToDraft(data);
 }
 
 export async function cancelLatestFinalizedVehicleHandover(params: {
   workOrderId?: string | null;
   claimId?: string | null;
+  visitId?: string | null;
+  recordId?: string | null;
   reason: string;
 }): Promise<VehicleDeliveryReceiptDraft | null> {
   const tenantId = await getCurrentTenantId();
@@ -304,22 +436,36 @@ export async function cancelLatestFinalizedVehicleHandover(params: {
     .select("*")
     .eq("tenant_id", tenantId)
     .eq("status", "finalized")
+    .is("review_return_id", null)
     .order("finalized_at", { ascending: false })
-    .limit(1);
+    .limit(2);
+  if (!params.workOrderId && !params.claimId && !params.recordId) return null;
   if (params.workOrderId) query = query.eq("work_order_id", params.workOrderId);
-  else if (params.claimId) query = query.eq("claim_id", params.claimId);
-  else return null;
-  const found = await query.maybeSingle();
+  if (params.claimId) query = query.eq("claim_id", params.claimId);
+  if (params.visitId) query = query.eq("vehicle_entry_id", params.visitId);
+  if (params.recordId) query = query.eq("id", params.recordId);
+  const found = await query;
   if (found.error) {
     if (isMissingHandoverTable(found.error)) return null;
     throw found.error;
   }
-  if (!found.data) return null;
+  if ((found.data?.length || 0) > 1) {
+    throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_VISIT_AMBIGUOUS" });
+  }
+  if (!found.data?.length) {
+    if (params.recordId || params.visitId) throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_VISIT_REQUIRED" });
+    return null;
+  }
+  const selectedId = (found.data[0] as any).id;
   const { data, error } = await supabase.rpc("cancel_vehicle_handover" as any, {
-    p_record_id: (found.data as any).id,
+    p_record_id: selectedId,
     p_reason: params.reason,
   } as any);
-  if (error) throw error;
+  if (error) throw vehicleHandoverWriteError(error);
+  const cancelled = data as any;
+  if (cancelled?.id !== selectedId || cancelled.status !== "cancelled") {
+    throw vehicleHandoverWriteError({ message: "VEHICLE_HANDOVER_CANCELLATION_UNCONFIRMED" });
+  }
   return rowToDraft(data);
 }
 
@@ -332,7 +478,8 @@ export function formatDeliveryReceiptNumber(orderDisplay?: string): string {
   return `DR-${String(Number.isFinite(sequence) && sequence > 0 ? sequence : 1).padStart(5, "0")}`;
 }
 
-export function getDefaultDeliveryWarrantyNotes(): string {
+export function getDefaultDeliveryWarrantyNotes(language = i18n.language): string {
+  if (language?.startsWith("en")) return "Warranty applies to the completed work for 7 days or 500 km and excludes unrelated faults.";
   return "ضمان لمدة 7 أيام أو 500 كم على الأعمال المنفذة فقط — لا يشمل الأعطال غير المرتبطة بالإصلاح.";
 }
 
@@ -366,32 +513,34 @@ export function combineDeliveryDateTime(date: string, time: string): string {
 }
 
 export function buildDeliveryReceiptData(order: WorkOrder, draft: VehicleDeliveryReceiptDraft = {}): VehicleDeliveryReceiptData {
-  const orderDisplay = order.displayNumber || order.id;
+  const snapshot = draft.status === "finalized" || draft.status === "cancelled" ? draft.documentSnapshot : undefined;
+  const orderDisplay = snapshot ? snapshot.workOrderNumber || "—" : order.displayNumber || order.id;
   return {
     receiptNumber: draft.receiptNumber || formatDeliveryReceiptNumber(orderDisplay),
-    date: getDeliveredDateInputValue(draft.date),
+    date: getDeliveredDateInputValue(draft.deliveredAt || draft.date),
+    time: draft.deliveredAt ? getDeliveredTimeInputValue(draft.deliveredAt) : undefined,
     workOrderNumber: orderDisplay,
-    customerName: order.customer || "—",
-    customerPhone: order.phone || undefined,
-    customerIdNumber: draft.customerIdNumber || undefined,
+    customerName: (snapshot ? snapshot.customerName : order.customer) || "—",
+    customerPhone: (snapshot ? snapshot.customerPhone : order.phone) || undefined,
+    customerIdNumber: (snapshot ? snapshot.customerIdNumber : draft.customerIdNumber) || undefined,
     recipientType: draft.receiverType || "customer",
     receiverName: draft.receiverName === undefined ? undefined : draft.receiverName ?? "",
     workflowRequirementOverrideId: draft.workflowRequirementOverrideId || undefined,
     receiverPhone: draft.receiverPhone || undefined,
     receiverIdNumber: draft.receiverIdNumber || undefined,
     receiverRelationship: draft.receiverRelationship || undefined,
-    vehicleType: order.vehicleType || "—",
-    model: order.model || undefined,
-    year: order.year || undefined,
-    plateNumber: order.plate || "—",
-    vin: order.vin || undefined,
-    color: order.color || undefined,
-    mileageOut: draft.mileageOut || order.mileage || undefined,
+    vehicleType: (snapshot ? snapshot.vehicleType : order.vehicleType) || "—",
+    model: (snapshot ? snapshot.model : order.model) || undefined,
+    year: (snapshot ? snapshot.year : order.year) || undefined,
+    plateNumber: (snapshot ? snapshot.plateNumber : order.plate) || "—",
+    vin: (snapshot ? snapshot.vin : order.vin) || undefined,
+    color: (snapshot ? snapshot.color : order.color) || undefined,
+    mileageOut: (snapshot ? snapshot.mileageOut : draft.mileageOut || order.mileage) || undefined,
     vehicleCondition: draft.vehicleCondition || undefined,
     workshopRepresentative: draft.workshopRepresentative || undefined,
-    workSummary: draft.workSummary || order.diagnosis || order.description || undefined,
-    partsReplaced: draft.partsReplaced || buildPartsReplacedText(order),
-    warrantyNotes: draft.warrantyNotes || getDefaultDeliveryWarrantyNotes(),
+    workSummary: (snapshot ? snapshot.workSummary : draft.workSummary || order.diagnosis || order.description) || undefined,
+    partsReplaced: (snapshot ? snapshot.partsReplaced : draft.partsReplaced || buildPartsReplacedText(order)) || undefined,
+    warrantyNotes: (snapshot ? snapshot.warrantyNotes : draft.warrantyNotes || getDefaultDeliveryWarrantyNotes()) || undefined,
     satisfactionNotes: draft.satisfactionNotes || undefined,
     declarationAr: draft.declarationAr || DEFAULT_HANDOVER_DECLARATION_AR,
     declarationEn: draft.declarationEn || DEFAULT_HANDOVER_DECLARATION_EN,
