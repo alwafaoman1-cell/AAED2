@@ -19,6 +19,14 @@ function visibleArabicLiterals(file: string): string[] {
   const sourceText = readFileSync(file, "utf8");
   const source = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const values: string[] = [];
+  const hasBilingualText = sourceText.includes('const text = (ar: string, en: string) => uiLanguage === "en" ? en : ar;');
+  const hasEnglishAlternative = (node: ts.StringLiteral) => {
+    if (!hasBilingualText || !ts.isCallExpression(node.parent)) return false;
+    const call = node.parent;
+    const english = call.arguments[1];
+    return ts.isIdentifier(call.expression) && call.expression.text === "text" && call.arguments.length === 2
+      && call.arguments[0] === node && ts.isStringLiteral(english) && /[a-z]/i.test(english.text) && !hasArabic(english.text);
+  };
   const add = (value: string) => {
     const normalized = value.replace(/\s+/g, " ").trim();
     if (normalized && hasArabic(normalized)) values.push(normalized);
@@ -43,7 +51,7 @@ function visibleArabicLiterals(file: string): string[] {
     ) {
       add(node.expression.text);
     }
-    if (ts.isStringLiteral(node)) {
+    if (ts.isStringLiteral(node) && !hasEnglishAlternative(node)) {
       let parent: ts.Node | undefined = node.parent;
       while (parent) {
         if (ts.isJsxElement(parent)) {
