@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { Plus, Search, Trash2, ArrowLeftRight, FileText, Edit3, CheckCircle2, Filter, Send, Printer, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,6 +30,9 @@ import { toast } from "sonner";
 import AiExtractButton from "@/components/ai/AiExtractButton";
 import { findExistingVehicle } from "@/lib/vehicleIdentity";
 import { supabase } from "@/integrations/supabase/client";
+import { formatDateEnglish } from "@/lib/formatters/numberFormat";
+import { independentEstimateDate, isIndependentEstimateDate } from "@/lib/independentEstimateDate";
+import { workshopDateTime } from "@/lib/workshopDateTime";
 
 const STATUS_LABEL: Record<string, string> = {
   draft: "مسودة",
@@ -54,8 +58,16 @@ const emptyForm: Partial<IndependentEstimate> = {
   damage_photos: [],
 };
 
+function newEstimateForm(): Partial<IndependentEstimate> {
+  return { ...emptyForm, estimate_date: workshopDateTime(Date.now()).date };
+}
+
 export default function InsuranceIndependentEstimates() {
   const navigate = useNavigate();
+  const { i18n } = useTranslation();
+  const isArabic = i18n.language.startsWith("ar");
+  const dateLabel = isArabic ? "تاريخ التقدير" : "Estimate date";
+  const numberLabel = isArabic ? "رقم التقدير" : "Estimate number";
   const { data: estimates = [], isLoading } = useInsuranceEstimates();
   const { data: companies = [] } = useInsuranceCompanies();
   const createMut = useCreateInsuranceEstimate();
@@ -78,7 +90,8 @@ export default function InsuranceIndependentEstimates() {
     if (searchParam) setSearch(searchParam);
     if (sp.get("new") === "1") {
       setEditing(null);
-      setForm(emptyForm);
+      setForm(newEstimateForm());
+      setVehicleLookupPlate("");
       setDialogOpen(true);
       sp.delete("new");
       setSp(sp, { replace: true });
@@ -114,13 +127,17 @@ export default function InsuranceIndependentEstimates() {
 
   function openCreate() {
     setEditing(null);
-    setForm(emptyForm);
+    setForm(newEstimateForm());
     setVehicleLookupPlate("");
     setDialogOpen(true);
   }
   function openEdit(e: IndependentEstimate) {
+    const editable: Partial<IndependentEstimate> = { ...e };
+    for (const field of ["id", "tenant_id", "created_at", "created_by", "updated_at", "converted_at", "converted_claim_id"] as const) {
+      delete editable[field];
+    }
     setEditing(e);
-    setForm({ ...e });
+    setForm({ ...editable, estimate_date: independentEstimateDate(e) });
     setVehicleLookupPlate(e.vehicle_plate || "");
     setDialogOpen(true);
   }
@@ -208,12 +225,22 @@ export default function InsuranceIndependentEstimates() {
   }
 
   async function handleSave() {
+    if (!isIndependentEstimateDate(form.estimate_date)) {
+      toast.error(isArabic ? "أدخل تاريخ تقدير صحيحًا." : "Enter a valid estimate date.");
+      return;
+    }
+    const estimateNumber = form.estimate_number?.trim();
+    if (editing && !estimateNumber) {
+      toast.error(isArabic ? "أدخل رقم التقدير قبل الحفظ." : "Enter an estimate number before saving.");
+      return;
+    }
+    const payload = { ...form, estimate_number: estimateNumber || undefined };
     try {
       if (editing) {
-        await updateMut.mutateAsync({ id: editing.id, patch: form });
+        await updateMut.mutateAsync({ id: editing.id, patch: payload });
         toast.success("تم التحديث");
       } else {
-        await createMut.mutateAsync(form);
+        await createMut.mutateAsync(payload);
       }
       setDialogOpen(false);
     } catch {
@@ -243,7 +270,7 @@ export default function InsuranceIndependentEstimates() {
       docType: "quote",
       template: "default",
       number: e.estimate_number,
-      issueDate: new Date(e.created_at).toLocaleDateString("en-GB"),
+      issueDate: formatDateEnglish(independentEstimateDate(e), { timeZone: "UTC" }),
       customerName: e.customer_name || "—",
       customFields: [],
       items,
@@ -353,6 +380,7 @@ export default function InsuranceIndependentEstimates() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {filtered.map((e) => {
+            const estimateDate = independentEstimateDate(e);
             const total =
               e.estimation_type === "upl"
                 ? (e.upl_items || []).reduce((a, it) => a + Number(it.quantity || 0) * Number(it.unit_price || 0), 0)
@@ -364,6 +392,9 @@ export default function InsuranceIndependentEstimates() {
                   <Badge className={`text-[10px] ${STATUS_COLOR[e.status]}`}>{STATUS_LABEL[e.status]}</Badge>
                 </div>
                 <div className="text-sm font-semibold truncate">{e.customer_name || "—"}</div>
+                <div className="text-xs text-muted-foreground">
+                  {dateLabel} <time dateTime={estimateDate || undefined} dir="ltr">{formatDateEnglish(estimateDate, { timeZone: "UTC" })}</time>
+                </div>
                 <div className="text-xs text-muted-foreground truncate">{e.insurance_company || "بدون شركة"}</div>
                 <div className="text-xs text-muted-foreground truncate mt-1">
                   {e.vehicle_make} {e.vehicle_model} — {e.vehicle_plate}
@@ -455,6 +486,27 @@ export default function InsuranceIndependentEstimates() {
 
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <Label htmlFor="independent-estimate-number">{numberLabel}</Label>
+              <Input
+                id="independent-estimate-number"
+                value={form.estimate_number ?? ""}
+                onChange={(e) => setForm((prev) => ({ ...prev, estimate_number: e.target.value }))}
+                placeholder={editing ? undefined : isArabic ? "تلقائي عند الحفظ" : "Assigned automatically when saved"}
+                required={Boolean(editing)}
+                dir="ltr"
+              />
+            </div>
+            <div>
+              <Label htmlFor="independent-estimate-date">{dateLabel}</Label>
+              <Input
+                id="independent-estimate-date"
+                type="date"
+                value={form.estimate_date ?? ""}
+                onChange={(e) => setForm((prev) => ({ ...prev, estimate_date: e.target.value }))}
+                required
+              />
+            </div>
             <div>
               <Label>اسم العميل</Label>
               <Input value={form.customer_name || ""} onChange={(e) => setForm({ ...form, customer_name: e.target.value })} placeholder="اختياري" />

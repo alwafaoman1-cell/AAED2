@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { findPrimaryClaimWorkOrder } from "@/lib/claimWorkOrderGuard";
 import { calculateVatExclusive, roundMoney } from "@/lib/money";
+import { independentEstimateDate } from "@/lib/independentEstimateDate";
 
 export type EstimateType = "independent" | "insurance" | "supplementary";
 export type EstimateStatus = "draft" | "issued" | "approved" | "rejected" | "converted" | "expired" | "archived";
@@ -359,7 +360,7 @@ export async function listUnifiedEstimates() {
       parent_estimate_id: null,
       title: row.claim_number || null,
       purpose: row.incident_description || null,
-      estimate_date: String(row.created_at || new Date().toISOString()).slice(0, 10),
+      estimate_date: independentEstimateDate(row),
       valid_until: null,
       currency: "OMR",
       subtotal,

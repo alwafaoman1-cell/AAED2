@@ -2,6 +2,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { queryKeys } from "@/lib/queryKeys";
+import { independentEstimateDate } from "@/lib/independentEstimateDate";
+import i18n from "@/i18n";
 
 export interface UplItem {
   description: string;
@@ -13,6 +15,7 @@ export interface IndependentEstimate {
   id: string;
   tenant_id: string;
   estimate_number: string;
+  estimate_date: string | null;
   claim_number: string | null;
   status: "draft" | "sent" | "approved" | "converted" | "cancelled";
   customer_name: string | null;
@@ -35,8 +38,32 @@ export interface IndependentEstimate {
   terms_text: string | null;
   converted_claim_id: string | null;
   converted_at: string | null;
+  created_by?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+function estimateSaveError(error: { code?: string; message?: string } | null, fallback: string) {
+  if (error?.code === "23505" && error.message?.includes("insurance_estimates_tenant_estimate_number_uidx")) {
+    return new Error(i18n.language.startsWith("ar")
+      ? "رقم التقدير مستخدم بالفعل. اختر رقمًا آخر."
+      : "This estimate number is already in use. Choose another number.");
+  }
+  return new Error(error?.message || fallback);
+}
+
+function confirmEstimateSave(
+  saved: { id: string; estimate_number: string; estimate_date: string | null } | null,
+  payload: Partial<IndependentEstimate>,
+  id?: string,
+) {
+  if (!saved?.id || (id && saved.id !== id) || !saved.estimate_number ||
+      (payload.estimate_number && saved.estimate_number !== payload.estimate_number) ||
+      (payload.estimate_date !== undefined && saved.estimate_date !== payload.estimate_date)) {
+    throw new Error(i18n.language.startsWith("ar")
+      ? "تعذّر تأكيد حفظ رقم التقدير أو تاريخه."
+      : "The estimate number or date could not be confirmed.");
+  }
 }
 
 export function useInsuranceEstimates() {
@@ -57,17 +84,20 @@ export function useCreateInsuranceEstimate() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (payload: Partial<IndependentEstimate>) => {
-      const { data: tenant } = await supabase.rpc("get_user_tenant_id");
+      const { data: tenant, error: tenantError } = await supabase.rpc("get_user_tenant_id");
+      if (tenantError || !tenant) throw estimateSaveError(tenantError, "تعذّر تحديد الورشة");
       const { data, error } = await supabase
         .from("insurance_estimates" as any)
         .insert({ ...payload, tenant_id: tenant } as any)
         .select()
         .single();
-      if (error) throw error;
+      if (error) throw estimateSaveError(error, "فشل الحفظ");
+      confirmEstimateSave(data as unknown as IndependentEstimate, payload);
       return data as unknown as IndependentEstimate;
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.insuranceEstimates.all });
+      qc.invalidateQueries({ queryKey: queryKeys.estimates.all });
       toast.success("تم حفظ التقدير");
     },
     onError: (e: any) => toast.error(e.message || "فشل الحفظ"),
@@ -78,13 +108,21 @@ export function useUpdateInsuranceEstimate() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ id, patch }: { id: string; patch: Partial<IndependentEstimate> }) => {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("insurance_estimates" as any)
         .update(patch as any)
-        .eq("id", id);
-      if (error) throw error;
+        .eq("id", id)
+        .select("id, estimate_number, estimate_date")
+        .maybeSingle();
+      if (error) throw estimateSaveError(error, "فشل تحديث التقدير");
+      confirmEstimateSave(data as unknown as Pick<IndependentEstimate, "id" | "estimate_number" | "estimate_date"> | null, patch, id);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.insuranceEstimates.all }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.insuranceEstimates.all }),
+        qc.invalidateQueries({ queryKey: queryKeys.estimates.all }),
+      ]);
+    },
     onError: (error: Error) => toast.error(error.message || "فشل تحديث التقدير"),
   });
 }
@@ -165,6 +203,7 @@ export function useConvertEstimateToClaim() {
           upl_items: est.upl_items as any,
           deductible_amount: est.deductible_amount || 0,
           damage_photos: est.damage_photos || [],
+          estimate_date: independentEstimateDate(est) || null,
           incident_date: est.incident_date,
           incident_description: est.incident_description,
           vehicle_make: est.vehicle_make,

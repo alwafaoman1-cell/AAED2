@@ -4761,6 +4761,7 @@ export type Database = {
           customer_phone: string | null
           damage_photos: string[] | null
           deductible_amount: number
+          estimate_date: string | null
           estimate_number: string
           estimation_type: string
           id: string
@@ -4791,6 +4792,7 @@ export type Database = {
           customer_phone?: string | null
           damage_photos?: string[] | null
           deductible_amount?: number
+          estimate_date?: string | null
           estimate_number: string
           estimation_type?: string
           id?: string
@@ -4821,6 +4823,7 @@ export type Database = {
           customer_phone?: string | null
           damage_photos?: string[] | null
           deductible_amount?: number
+          estimate_date?: string | null
           estimate_number?: string
           estimation_type?: string
           id?: string

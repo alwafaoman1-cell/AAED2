@@ -1275,7 +1275,7 @@ export function getInsuranceEstimateHtml(data: InsuranceEstimateData): string {
       ${data.insuranceAddress ? `<div class="info-row">${lbl('العنوان:', 'Address')}<span class="value">${escapeHtml(data.insuranceAddress)}</span></div>` : ''}
       ${data.insurancePhone ? `<div class="info-row">${lbl('الهاتف:', 'Phone')}<span class="value" style="direction:ltr;text-align:right;">${escapeHtml(data.insurancePhone)}</span></div>` : ''}
       ${data.policyNumber ? `<div class="info-row">${lbl('رقم البوليصة:', 'Policy No.')}<span class="value" style="font-family:'Inter',sans-serif;direction:ltr;text-align:right;">${escapeHtml(data.policyNumber)}</span></div>` : ''}
-      ${data.incidentDate ? `<div class="info-row">${lbl('تاريخ التقدير:', 'Incident Date')}<span class="value">${escapeHtml(data.incidentDate)}</span></div>` : ''}
+      ${data.incidentDate ? `<div class="info-row">${lbl('تاريخ الحادث:', 'Incident Date')}<span class="value">${escapeHtml(data.incidentDate)}</span></div>` : ''}
     </div>
 
     ${sectionTitle('بيانات المؤمَّن له والمركبة', 'Insured & Vehicle Information')}
