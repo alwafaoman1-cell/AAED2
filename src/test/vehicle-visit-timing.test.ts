@@ -15,6 +15,11 @@ describe("read-only visit duration presentation", () => {
   it("keeps prepared forms out of actual arrival duration", () => {
     expect(vehicleVisitElapsedDays({ ...active, vehicle_location: "مع العميل", vehicle_condition: { visit_purpose: "inspection", arrival_confirmation: "pending" } }, now)).toBeNull();
   });
+  it("starts elapsed workshop time on confirmed arrival after preliminary inspection", () => {
+    const vehicle_condition = { visit_purpose: "inspection", preliminary_inspection: true, arrival_confirmation: "confirmed", arrival_confirmation_at: "2026-11-25T21:00:00Z" };
+    expect(vehicleVisitElapsedDays({ ...active, vehicle_location: "داخل الورشة", vehicle_condition }, now)).toBe(0);
+    expect(vehicleVisitElapsedDays({ ...active, vehicle_condition: { ...vehicle_condition, arrival_confirmation_at: null } }, now)).toBeNull();
+  });
   it("stops a delivered visit at its recorded delivery without counting customer days", () => {
     expect(vehicleVisitElapsedDays({ ...active, _visitStage: "delivered", claim: { delivered_at: "2026-11-24T10:00:00Z" } }, now)).toBe(1);
   });

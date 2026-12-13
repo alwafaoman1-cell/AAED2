@@ -443,12 +443,18 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
   const receiptContent = (
     <>
           <HeaderComponent className={standalone ? "border-b border-border px-5 py-4" : undefined}>
-            <TitleComponent className={cn("flex items-center gap-2", standalone && "text-xl font-semibold")}>
-              <FileSignature size={18} className="text-success" />
-              نموذج خروج وتسليم المركبة
-              {recordStatus === "finalized" && <Badge className="gap-1 bg-emerald-600"><LockKeyhole size={11} /> نهائي</Badge>}
-              {recordStatus === "cancelled" && <Badge variant="destructive" className="gap-1"><LockKeyhole size={11} /> ملغي ومحفوظ</Badge>}
+            <TitleComponent className={cn("flex flex-wrap items-center gap-2", standalone && "text-xl font-semibold")}>
+              <FileSignature size={18} className="shrink-0 text-success" />
+              {en ? "Vehicle Exit & Handover Form" : "نموذج خروج وتسليم المركبة"}
+              {recordStatus === "finalized" && <Badge className="gap-1 bg-emerald-600"><LockKeyhole size={11} /> {en ? "Finalized" : "نهائي"}</Badge>}
+              {recordStatus === "cancelled" && <Badge variant="destructive" className="gap-1"><LockKeyhole size={11} /> {en ? "Cancelled and saved" : "ملغي ومحفوظ"}</Badge>}
             </TitleComponent>
+            {receiptNumber && (
+              <p className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                <span>{en ? "Delivery number" : "رقم التسليم"}</span>
+                <bdi dir="ltr" className="break-all font-mono text-base font-bold text-foreground">{receiptNumber}</bdi>
+              </p>
+            )}
           </HeaderComponent>
 
           <div className={cn("space-y-4 py-2 pr-1", standalone ? "px-5 py-5" : "max-h-[70vh] overflow-y-auto")}>
@@ -497,7 +503,6 @@ export default function VehicleDeliveryReceiptDialog({ open, onOpenChange, order
               <div><strong>أمر العمل:</strong> {frozen ? frozen.workOrderNumber || "—" : orderDisplay}</div>
               <div><strong>العميل:</strong> {frozen ? frozen.customerName || "—" : order.customer} — {frozen ? frozen.customerPhone : order.phone}</div>
               <div><strong>المركبة:</strong> {frozen ? frozen.vehicleType : order.vehicleType} {frozen ? frozen.model : order.model} {frozen ? frozen.year : order.year} · {frozen ? frozen.plateNumber || "—" : order.plate}</div>
-              {receiptNumber && <div><strong>رقم مستند التسليم:</strong> <span dir="ltr" className="font-mono">{receiptNumber}</span></div>}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

@@ -1,16 +1,11 @@
 // مساعد لإرسال رسائل واتساب جاهزة + تسجيلها في سجل الأمر
 import { isPartStillNeeded, NEEDED_PART_STATUS_LABELS, type WorkOrder } from "./workOrdersStore";
 import type { WaMessageKind } from "./waMessageLogStore";
-import { normalizePhone } from "./phoneUtils";
-import { readSystemPreferences } from "@/lib/systemPreferences";
+import type { WhatsAppMode } from "@/lib/messaging/whatsappMode";
+import type { WhatsAppIntent } from "@/lib/messaging/whatsappDraft";
 import { sendUnifiedMessage } from "@/lib/messaging/messagingService";
 import i18n from "@/i18n";
 import "@/lib/i18n/supervisorWorkspace";
-
-async function digits(s: string | undefined | null): Promise<string> {
-  const prefs = await readSystemPreferences();
-  return normalizePhone(s, prefs.defaultCountryCode);
-}
 
 /** اسم الورشة من إعدادات PDF (إن وجدت) */
 function getCompanyName(): string {
@@ -147,20 +142,15 @@ export function buildCustomGreeting(order: WorkOrder): string {
 // الإرسال + التسجيل
 // ============================================================
 
-/** يفتح واتساب برسالة جاهزة. إن لم يُمرَّر رقم، يفتح اختيار جهة الاتصال. */
+/** Use the same workshop setting and recipient validation as other templates. */
 export async function openWhatsAppWithMessage(message: string, phone?: string) {
-  const cleaned = await digits(phone);
-  if (!cleaned) throw new Error("رقم الهاتف غير صالح");
-  return sendUnifiedMessage({
-    channel: "whatsapp",
-    recipientPhone: cleaned,
-    body: message,
-    templateType: "custom",
-  });
+  return sendWhatsAppMessage({ message, phone });
 }
 
-/** Sends through the unified messaging Edge Function; provider details are logged server-side. */
+/** Only provider dispatches produce an outbound provider log. */
 export async function sendWhatsAppAndLog(args: {
+  intent?: WhatsAppIntent;
+  expectedMode?: WhatsAppMode;
   message: string;
   phone?: string;
   workOrderId: string;
@@ -168,17 +158,12 @@ export async function sendWhatsAppAndLog(args: {
   recipientName: string;
   recipientType: "customer" | "supplier" | "other";
 }) {
-  return sendWhatsAppMessage({
-    message: args.message,
-    phone: args.phone,
-    workOrderId: args.workOrderId,
-    kind: args.kind,
-    recipientName: args.recipientName,
-    recipientType: args.recipientType,
-  });
+  return sendWhatsAppMessage(args);
 }
 
 export async function sendWhatsAppMessage(args: {
+  intent?: WhatsAppIntent;
+  expectedMode?: WhatsAppMode;
   message: string;
   phone?: string;
   workOrderId?: string;
@@ -189,11 +174,10 @@ export async function sendWhatsAppMessage(args: {
   recipientName?: string;
   recipientType?: "customer" | "supplier" | "other";
 }) {
-  const cleaned = await digits(args.phone);
-  if (!cleaned) throw new Error("رقم الهاتف غير صالح");
   return sendUnifiedMessage({
     channel: "whatsapp",
-    recipientPhone: cleaned,
+    whatsapp: args.intent || { expectedMode: args.expectedMode },
+    recipientPhone: args.phone,
     body: args.message,
     workOrderId: args.workOrderId,
     customerId: args.customerId,

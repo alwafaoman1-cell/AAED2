@@ -16,6 +16,7 @@ import { vehiclesStore, type Vehicle } from "@/lib/vehiclesStore";
 import { openSanitizedPdfWindow, openAndPrintWindow } from "@/lib/safePdfWindow";
 import { buildPublicUrl } from "@/lib/publicAccessSettingsStore";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 import { toast } from "sonner";
 import { logVehicleAudit } from "@/lib/vehicleAudit";
 
@@ -87,7 +88,8 @@ export default function ShareVehicleDialog({ vehicle, open, onOpenChange }: Prop
       `${vehicle.type}\n` +
       `يمكنك الاطلاع على البطاقة الكاملة (الصور قبل/بعد، سجل الإصلاح، المطالبات) من خلال الرابط:\n${publicUrl}`;
     try {
-      await sendWhatsAppMessage({ message: text, phone: vehicle.ownerPhone, vehicleId: vehicle.cloudId || vehicle.id, recipientName: vehicle.owner });
+      const result = await sendWhatsAppMessage({ message: text, phone: vehicle.ownerPhone, vehicleId: vehicle.cloudId || vehicle.id, recipientName: vehicle.owner });
+      if (isWhatsAppDraft(result)) return;
       if (vehicle.cloudId) await logVehicleAudit(vehicle.cloudId, "vehicle_file_shared", { channel: "whatsapp" });
       toast.success("تم إرسال بطاقة السيارة عبر واتساب");
     } catch (error) {

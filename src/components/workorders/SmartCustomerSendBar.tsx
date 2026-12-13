@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Send, Image as ImgIcon, Bell, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 import { buildCustomerPortalUrl } from "@/lib/customerPortalTokens";
 import { useWorkOrderPortalToken } from "@/hooks/useWorkOrderPortalToken";
 import { buildCustomerPortalInvitation } from "@/lib/customerPortalInvitation";
@@ -31,7 +32,7 @@ export default function SmartCustomerSendBar({ jobOrderId, customerName, custome
       const msg = buildCustomerPortalInvitation({ customerName: info.customer_name || customerName,
         vehicleMake: info.vehicle_make, vehicleModel: info.vehicle_model, vehicleYear: info.vehicle_year,
         url: buildCustomerPortalUrl(info.token) }, en ? "en" : "ar");
-      await sendWhatsAppMessage({
+      const result = await sendWhatsAppMessage({
         message: msg,
         phone: customerPhone,
         workOrderId: jobOrderId,
@@ -39,7 +40,7 @@ export default function SmartCustomerSendBar({ jobOrderId, customerName, custome
         recipientName: customerName,
         recipientType: "customer",
       });
-      toast.success(en ? "Customer portal update sent via WhatsApp" : "تم إرسال التحديث عبر واتساب");
+      if (!isWhatsAppDraft(result)) toast.success(en ? "Customer portal update sent via WhatsApp" : "تم إرسال التحديث عبر واتساب");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : en ? "Message could not be sent" : "تعذر إرسال الرسالة");
     } finally {

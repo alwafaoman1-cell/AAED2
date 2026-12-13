@@ -4,6 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import type { InsuranceClaim } from "@/hooks/useInsuranceClaims";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft, whatsAppText } from "@/lib/messaging/whatsappDraft";
 import { addMoney } from "@/lib/money";
 import { createInsuranceInvoice } from "@/hooks/useInsuranceInvoices";
 import { insuranceInvoiceError, readActiveClaimInsuranceInvoice, readInsuranceBillingEvidence, type InsuranceBillingEvidence } from "@/lib/insuranceInvoiceEligibility";
@@ -227,18 +228,19 @@ export function bulkExportClaimsCSV(claims: InsuranceClaim[]) {
   toast.success(`تم تصدير ${claims.length} مطالبة`);
 }
 
-/** إرسال الرسائل تباعاً عبر Edge Function مع ربطها بالمطالبة. */
+/** Each manual draft needs a separate confirmation in WhatsApp. */
 export async function bulkOpenWhatsAppToCustomers(
   claims: InsuranceClaim[],
   buildMessage: (c: InsuranceClaim) => string,
 ) {
-  let opened = 0;
+  let sent = 0;
+  let failed = 0;
   let skipped = 0;
   for (const c of claims) {
-    const phone = (c.customer?.phone || "").replace(/\D/g, "");
+    const phone = c.customer?.phone?.trim();
     if (!phone) { skipped++; continue; }
     try {
-      await sendWhatsAppMessage({
+      const result = await sendWhatsAppMessage({
         message: buildMessage(c),
         phone,
         insuranceClaimId: c.id,
@@ -246,13 +248,16 @@ export async function bulkOpenWhatsAppToCustomers(
         recipientName: c.customer?.name,
         recipientType: "customer",
       });
-      opened++;
+      if (isWhatsAppDraft(result)) continue;
+      if (["sent", "delivered", "read"].includes(result.status || "")) sent++;
+      else failed++;
     } catch {
-      skipped++;
+      failed++;
     }
   }
-  if (opened) toast.success(`تم إرسال ${opened} رسالة واتساب`);
-  if (skipped) toast.warning(`تم تخطي ${skipped} مطالبة بدون رقم هاتف`);
+  if (sent) toast.success(whatsAppText(`تم إرسال ${sent} رسالة واتساب`, `Sent ${sent} WhatsApp messages`));
+  if (skipped) toast.warning(whatsAppText(`تم تخطي ${skipped} مطالبة بدون رقم هاتف`, `Skipped ${skipped} claims without phone numbers`));
+  if (failed) toast.warning(whatsAppText(`تعذّر تأكيد إرسال ${failed} رسالة`, `Could not confirm sending ${failed} messages`));
 }
 
 /** عرض ملخّص تقرير الفوترة كـ toast واحد. */

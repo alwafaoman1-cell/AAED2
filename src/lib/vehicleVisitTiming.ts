@@ -28,7 +28,12 @@ function omanDay(value: Date): number | null {
  * Terminal visits need a saved end date; their stay must not keep growing. */
 export function vehicleVisitElapsedDays(row: VisitTimingSource, now = new Date()): number | null {
   if (row._claimOnly || row._arrivalSource === "claim_registration" || isVehicleVisitAwaitingArrival(row)) return null;
-  const arrival = dateDay(String(row.arrival_date || "")), today = omanDay(now);
+  const condition = row.vehicle_condition;
+  const usesConfirmedArrival = condition?.preliminary_inspection === true || condition?.arrival_confirmation === "confirmed";
+  const arrival = usesConfirmedArrival
+    ? omanDay(new Date(String(condition?.arrival_confirmation_at || "")))
+    : dateDay(String(row.arrival_date || ""));
+  const today = omanDay(now);
   if (arrival == null || today == null || arrival > today) return null;
   const claim = row.claim || row.converted_claim, order = row.work_order || row.converted_work_order;
   let end = today;

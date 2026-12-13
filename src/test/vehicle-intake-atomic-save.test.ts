@@ -25,6 +25,33 @@ describe('atomic vehicle intake save',()=>{
     expect(mock.rpc).toHaveBeenCalledWith('save_vehicle_entry_intake',expect.objectContaining({p_entry_id:null,p_expected_updated_at:null,p_technical:input.technical_declaration.form,p_technical_revision:null,
       p_form:expect.objectContaining({customer_phone_changed:false,customer:expect.objectContaining({phone:'+96899112233'})})}));
   });
+  it('omits custody facts and the technical declaration while a preliminary inspection stays with the customer', async () => {
+    const input = form();
+    input.vehicle_location = 'مع العميل';
+    input.condition = { ...input.condition, visit_purpose: 'inspection', preliminary_inspection: true, visible_damage: 'Scratch' };
+    input.delivered_by.full_name = 'Discarded handoff';
+    input.technical_declaration = { form: emptyVehicleTechnicalDeclaration, revision: null };
+    mock.rpc.mockResolvedValue({ data: { entry: { id: 'entry', tenant_id: 'tenant' } }, error: null });
+
+    await saveVehicleEntry(input);
+
+    expect(mock.rpc).toHaveBeenCalledExactlyOnceWith('save_vehicle_entry_intake', expect.objectContaining({
+      p_technical: null,
+      p_technical_revision: null,
+      p_form: expect.objectContaining({
+        delivered_by: {}, contents: {}, arrival_method: '', received_by_name: '',
+        condition: expect.objectContaining({ preliminary_inspection: true, visible_damage: 'Scratch' }),
+      }),
+    }));
+  });
+  it('does not prefill unobserved custody facts when reopening a preliminary visit for actual intake', () => {
+    const reopened = formFromVehicleEntry({
+      id: 'entry', vehicle_location: 'داخل الورشة', vehicle_contents: {},
+      vehicle_condition: { visit_purpose: 'inspection', preliminary_inspection: true, arrival_confirmation: 'confirmed' },
+    });
+    expect(reopened.contents).toMatchObject({ keys_count: '', fuel_level: '', front_plate: false, rear_plate: false });
+    expect(formFromVehicleEntry({ vehicle_contents: {} }).contents).toEqual(defaultVehicleEntryForm().contents);
+  });
   it('persists the reported running status and real deliverer on a new linked workshop intake', async () => {
     const lookup = {
       select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), or: vi.fn().mockReturnThis(),

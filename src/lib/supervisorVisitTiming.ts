@@ -71,8 +71,11 @@ export function getSupervisorVisitTiming(row: SupervisorVehicle, milestones: Sup
   // Claim-only projections may contain a registration date, but no confirmed arrival.
   const pendingArrival = Boolean(row.visit && getVehicleCenterTab(row.visit) === "awaiting_arrival");
   const arrivalOverlay = getVehicleVisitManagerOperationalDate(entry, row.visit?.workflow, "arrived");
+  const condition = entry?.vehicle_condition;
+  const usesConfirmedArrival = condition?.preliminary_inspection === true || condition?.arrival_confirmation === "confirmed";
+  const recordedArrival = usesConfirmedArrival ? condition?.arrival_confirmation_at : row.arrivalDate;
   const arrival = row.legacy || row.visit?.entry?._claimOnly || pendingArrival ? undefined
-    : arrivalOverlay !== undefined ? arrivalOverlay : row.arrivalDate;
+    : arrivalOverlay !== undefined ? arrivalOverlay : recordedArrival;
   return {
     arrival: clock(arrival, end, now, terminal, pendingArrival || (terminal && end === null)),
     approval: clock(approval, end, now, terminal, approvalOverlay === undefined && !approval && Boolean(row.entryId) && milestones === undefined),

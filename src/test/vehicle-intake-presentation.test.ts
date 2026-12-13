@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { resolveVehicleIntakePresentation } from "@/lib/vehicleIntakePresentation";
 import { buildVehicleEntryHtml } from "@/lib/vehicleEntryService";
 import { buildIntakeReceiptHtml, type IntakeReceiptDocument } from "@/lib/vehicleIntakeReceipt";
+import { buildVehiclePreliminaryInspectionHtml } from "@/lib/vehiclePreliminaryInspectionReport";
 
 vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn(async () => "data:image/png;base64,TESTQR") } }));
 
@@ -66,6 +67,33 @@ describe("saved intake presentation", () => {
 });
 
 describe("intake paper and custody receipt agreement", () => {
+  it("prints a preliminary report before completion and preserves its inspection facts after intake", async () => {
+    const saved = record("مع العميل", 8000);
+    const entry = saved.entry;
+    entry.vehicle_condition = {
+      preliminary_inspection: true,
+      physical_intake_completed: false,
+      preliminary_inspection_snapshot: { inspection_date: "2026-11-16", inspection_time: "12:00", visible_damage: "Original rear scratch", odometer: 0, running_status: "not_running" },
+      visible_damage: "New damage recorded at intake",
+    };
+    const before = buildVehicleEntryHtml(entry, "en");
+    expect(before).toContain("Preliminary inspection report");
+    expect(before).toContain("Original rear scratch");
+    expect(before).not.toMatch(/New damage recorded at intake|FROZENINK|VIR-ENT-1-R2/);
+
+    entry.vehicle_location = "داخل الورشة";
+    entry.vehicle_condition.arrival_confirmation_at = "2026-11-17T21:30:00Z";
+    entry.vehicle_condition.physical_intake_completed = true;
+    const paper = buildVehicleEntryHtml(entry, "en");
+    const receipt = await buildIntakeReceiptHtml(saved, "en");
+    expect(paper).toMatch(/2026-11-18\s+01:30/);
+    expect(receipt).toContain("2026-11-18 01:30:00");
+    const retained = buildVehiclePreliminaryInspectionHtml(entry, "en");
+    expect(retained).toContain("2026-11-16 12:00");
+    expect(retained).toContain("Original rear scratch");
+    expect(retained).not.toContain("New damage recorded at intake");
+  });
+
   it.each([
     ["en", "داخل الورشة", "In workshop / Bay 2"],
     ["en", "مع العميل", "With customer"],

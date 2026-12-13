@@ -1,4 +1,4 @@
-import { needsRunningStatusBeforeIssue } from "@/lib/vehicleRunningStatus";
+import { needsRunningStatusBeforeIssue, vehicleRunningStatus } from "@/lib/vehicleRunningStatus";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate,useParams,useSearchParams } from "react-router-dom";
 import { useQuery,useQueryClient } from "@tanstack/react-query";
@@ -13,10 +13,11 @@ import {isValidE164,toE164} from "@/lib/phoneUtils";
 import {initialTechnicalDeclarationForm,validateTechnicalDeclarationForm,type VehicleTechnicalDeclarationForm} from "@/lib/vehicleTechnicalDeclaration";
 import {getVehicleVisitDetail} from "@/lib/vehicleVisitLifecycle";
 import "@/lib/i18n/vehicleIntakeWizard";
-import { newVehicleVisitLocation } from "@/lib/vehicleVisitIntake";
+import { canCompletePhysicalIntake, isShortPreliminaryInspection, needsPhysicalIntakeCompletion, newVehicleVisitLocation } from "@/lib/vehicleVisitIntake";
 import {markDirty,markClean} from "@/lib/unsavedWork";
 import {loadSupervisorIntakeSource} from "@/lib/supervisorIntakeSource";
 import {useWorkflowRequirements} from "@/hooks/useWorkflowRequirements";
+import { intakeReceiptError } from "@/lib/vehicleIntakeReceiptErrors";
 export const ENTRY_PHOTO_SLOTS= [
   { key: "front_view", ar: "الواجهة الأمامية", en: "Front View" },
   { key: "rear_view", ar: "الواجهة الخلفية", en: "Rear View" },
@@ -205,9 +206,12 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
   const patchCondition = (next: Partial<VehicleEntryFormState["condition"]>) => setForm((prev) => ({ ...prev, condition: { ...prev.condition, ...next } }));
   const patchContents = (next: Partial<VehicleEntryFormState["contents"]>) => setForm((prev) => ({ ...prev, contents: { ...prev.contents, ...next } }));
 
+  const entryProgress = { vehicle_location: form.vehicle_location, vehicle_condition: form.condition };
+  const isPreliminaryInspection = purpose === "inspection" && (!form.id || isShortPreliminaryInspection(entryProgress));
+  const isCompletingPhysicalIntake = canCompletePhysicalIntake(entryProgress);
   const canSave = useMemo(() => {
-    return Boolean(profile?.tenant_id) && draftScope===editorScope && (!needsSource || (hydratedSourceKey===sourceKey && !source.error && !source.data?.existingEntryId)) && !!channel && !!purpose && !!form.arrival_date && !!form.arrival_time && (!requirementsEnabled || !!form.delivered_by.full_name.trim()) && (!!form.customer_id || !!form.customer.customer_code || isValidE164(toE164(form.customer.phone))) && (!!form.vehicle_id || (!!form.vehicle.plate_number.trim() && !!form.vehicle.make.trim()));
-  }, [form,channel,purpose,needsSource,hydratedSourceKey,sourceKey,source.error,source.data,draftScope,editorScope,profile?.tenant_id,requirementsEnabled]);
+    return Boolean(profile?.tenant_id) && draftScope===editorScope && (!needsSource || (hydratedSourceKey===sourceKey && !source.error && !source.data?.existingEntryId)) && !!channel && !!purpose && !!form.arrival_date && !!form.arrival_time && (!requirementsEnabled || isPreliminaryInspection || !!form.delivered_by.full_name.trim()) && (!!form.customer_id || !!form.customer.customer_code || isValidE164(toE164(form.customer.phone))) && (!!form.vehicle_id || (!!form.vehicle.plate_number.trim() && !!form.vehicle.make.trim()));
+  }, [form,channel,purpose,needsSource,hydratedSourceKey,sourceKey,source.error,source.data,draftScope,editorScope,profile?.tenant_id,requirementsEnabled,isPreliminaryInspection]);
 
   function chooseDeliveredBy(type: VehicleEntryFormState["delivered_by"]["delivery_type"]) {
     if (type === "owner") {
@@ -287,17 +291,28 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
     patch({insurance_company_id:next==="cash"?null:form.insurance_company_id,insurance:next==="cash"?defaultVehicleEntryForm().insurance:{...form.insurance,is_insurance_related:true}});
   }
   function setPurpose(next:"workshop"|"inspection") {
+    if (form.id && form.condition.preliminary_inspection) return;
     setPurposeState(next); patchCondition({visit_purpose:next});
     if (!form.id) patch({vehicle_location:newVehicleVisitLocation(next)});
   }
   function goNext() {
     if ((step===1 && (!channel||!purpose)) || (step===2 && !canSave)) {toast.error(t("vehicleIntakeWizard.required"));return;}
-    try {if(step===3) validateTechnicalDeclarationForm(technicalForm);}catch(error){toast.error((error as Error).message);return;}
+    try {if(step===3 && !isPreliminaryInspection) validateTechnicalDeclarationForm(technicalForm);}catch(error){toast.error((error as Error).message);return;}
     setStep(Math.min(4,step+1));
   }
   async function handleSave(status = form.status) {
     if(savingRef.current) return;
-    if (requirementsEnabled && needsRunningStatusBeforeIssue(form, status)) { toast.error(t("vehicleIntakeWizard.runningStatusRequired")); return; }
+    if (needsPhysicalIntakeCompletion(entryProgress) && !isPreliminaryInspection && !isCompletingPhysicalIntake) {
+      toast.error(intakeReceiptError("CUSTODY_INTAKE_COMPLETION_REQUIRED").message);
+      return;
+    }
+    const completesIntake = isCompletingPhysicalIntake && status !== "Draft";
+    const targetStatus = isCompletingPhysicalIntake && status === "Draft" ? form.status : status;
+    if (requirementsEnabled && (needsRunningStatusBeforeIssue(form, targetStatus)
+      || (completesIntake && vehicleRunningStatus(form.condition.running_status) === "unknown"))) {
+      toast.error(t("vehicleIntakeWizard.runningStatusRequired"));
+      return;
+    }
     if (!canSave) {
       toast.error(t("vehicleIntakeWizard.required"));
       return;
@@ -309,7 +324,10 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
       const customerPhoneWasEdited = form.customer_id &&
         form.customer_phone_before_edit !== undefined &&
         form.customer.phone.trim() !== (form.customer_phone_before_edit || "").trim();
-      const saved = await saveVehicleEntry({ ...form, status, technical_declaration:{form:technicalForm,revision:form.technical_declaration?.revision ?? null} }, user?.id);
+      const condition = isPreliminaryInspection ? { ...form.condition, preliminary_inspection: true }
+        : completesIntake ? { ...form.condition, physical_intake_completed: true } : form.condition;
+      const saved = await saveVehicleEntry({ ...form, status: targetStatus, condition,
+        technical_declaration: isPreliminaryInspection ? undefined : { form: technicalForm, revision: form.technical_declaration?.revision ?? null } }, user?.id);
       if(scopeRef.current!==savingScope) return;
       // Retain the committed identity even when a later attachment/read-back fails.
       const savedState=formFromVehicleEntry({...saved,damage_marks:form.damage_marks});
@@ -359,7 +377,8 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
         !refreshed || refreshed.id !== saved.id || refreshed.tenant_id !== saved.tenant_id ||
         !refreshed.entry_number || refreshed.entry_number !== saved.entry_number ||
         (form.id && form.entry_number && refreshed.entry_number !== form.entry_number) ||
-        refreshed.status !== status
+        refreshed.status !== targetStatus || (isPreliminaryInspection && !isShortPreliminaryInspection(refreshed))
+        || (completesIntake && (refreshed.vehicle_condition?.physical_intake_completed !== true || refreshed.vehicle_location !== "داخل الورشة"))
       ) {
         throw new Error(t("vehicleIntakeWizard.saveFailed"));
       }
@@ -378,7 +397,7 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
           qc.invalidateQueries({ queryKey: queryKeys.vehicle360.all }),
         ]);
       }
-      toast.success(t(status === "Issued" ? "vehicleIntakeWizard.saved" : "vehicleIntakeWizard.draftSaved"));
+      toast.success(t(targetStatus === "Draft" ? "vehicleIntakeWizard.draftSaved" : "vehicleIntakeWizard.saved"));
       if (documentLinkWarning && savedDocumentFileId) toast.warning(
         `${t("vehicleIntakeWizard.documentNotLinked")} ${savedDocumentFileId}`,
         { duration: Infinity, action: { label: t("vehicleIntakeWizard.linkRetry"), onClick: () => {
@@ -527,6 +546,10 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
   }
 
   async function handleSignature(role: "delivered_by" | "receiver", dataUrl: string) {
+    if (isPreliminaryInspection || needsPhysicalIntakeCompletion(entryProgress)) {
+      toast.error(intakeReceiptError("CUSTODY_INTAKE_COMPLETION_REQUIRED").message);
+      return;
+    }
     if (JSON.stringify(form)!==savedFormBaseline.current || pendingPhotos.length>0 || pendingDocumentFileId) {
       toast.error(i18n.language.startsWith("en") ? "Save your changes before signing." : "احفظ التعديلات قبل التوقيع.");
       return;
@@ -554,7 +577,7 @@ export function useVehicleEntryEditor(options?: { workspace?: "supervisor";sourc
   }
 
 
-return {channel,purpose,step,setStep,setChannel,setPurpose,goNext,technicalForm,setTechnicalForm,visit,form,patch,patchCustomer,patchVehicle,patchInsurance,patchDeliveredBy,patchCondition,patchContents,chooseDeliveredBy,deliveryDataSource,setDeliveryDataSource,customerSearch,setCustomerSearch,vehicleSearch,setVehicleSearch,customerResults,vehicleResults,selectCustomer,selectVehicle,insuranceEmployees,vehicleMakes,detail,pendingPhotos,photoInputRef,documentInputRef,stageEntryPhoto,activePhotoCategory,setActivePhotoCategory,removePendingPhoto,uploading,handleUpload,handleSignature,supplementalEntryMedia,addDamageAt,addDamageMark,updateDamageMark,removeDamageMark,setPendingDocumentFileId,saving,handleSave,canSave,isEdit,navigate,user,profile,setForm,centerPath,entryBasePath,source,needsSource,requirementsEnabled,workflowRequirements,sourceReady:!needsSource || hydratedSourceKey===sourceKey,hasDraftChanges:JSON.stringify(form)!==savedFormBaseline.current || pendingPhotos.length>0 || Boolean(pendingDocumentFileId)};
+return {channel,purpose,step,setStep,setChannel,setPurpose,goNext,technicalForm,setTechnicalForm,visit,form,patch,patchCustomer,patchVehicle,patchInsurance,patchDeliveredBy,patchCondition,patchContents,chooseDeliveredBy,deliveryDataSource,setDeliveryDataSource,customerSearch,setCustomerSearch,vehicleSearch,setVehicleSearch,customerResults,vehicleResults,selectCustomer,selectVehicle,insuranceEmployees,vehicleMakes,detail,pendingPhotos,photoInputRef,documentInputRef,stageEntryPhoto,activePhotoCategory,setActivePhotoCategory,removePendingPhoto,uploading,handleUpload,handleSignature,supplementalEntryMedia,addDamageAt,addDamageMark,updateDamageMark,removeDamageMark,setPendingDocumentFileId,saving,handleSave,canSave,isEdit,isPreliminaryInspection,isCompletingPhysicalIntake,navigate,user,profile,setForm,centerPath,entryBasePath,source,needsSource,requirementsEnabled,workflowRequirements,sourceReady:!needsSource || hydratedSourceKey===sourceKey,hasDraftChanges:JSON.stringify(form)!==savedFormBaseline.current || pendingPhotos.length>0 || Boolean(pendingDocumentFileId)};
 }
 export type VehicleEntryEditor=ReturnType<typeof useVehicleEntryEditor>;
 

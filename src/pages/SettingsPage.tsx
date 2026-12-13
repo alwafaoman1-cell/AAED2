@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState } from "react";
 import { Settings, User, Percent, FileText, Palette, Eye, RotateCcw, Image as ImageIcon, X, Plus, Edit, Trash2, Shield, Stamp, PenTool, Cloud } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -37,6 +38,8 @@ const emptyUser: AppUser = {
 };
 
 export default function SettingsPage() {
+  const { i18n } = useTranslation();
+  const english = i18n.language.startsWith("en");
   const [settings, setSettings] = useState<PdfTemplateSettings>(getTemplateSettings());
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
@@ -475,8 +478,8 @@ export default function SettingsPage() {
             <Plus size={20} />
           </div>
           <div className="flex-1">
-            <div className="font-semibold text-sm">التكاملات والمزامنة</div>
-            <div className="text-xs text-muted-foreground">Twilio WhatsApp · Meta Cloud API · Gmail — ربط حسابات الورشة الخاصة</div>
+            <div className="font-semibold text-sm">{english ? "Integrations and sync" : "التكاملات والمزامنة"}</div>
+            <div className="text-xs text-muted-foreground">{english ? "WhatsApp sending method, Meta, Twilio and Gmail" : "طريقة إرسال واتساب وتكاملات Meta وTwilio وGmail"}</div>
           </div>
         </a>
         <a

@@ -248,12 +248,25 @@ describe("vehicle entry list visit workflow", () => {
   it("asks for the visit purpose before opening the creation page", async () => {
     renderList();
     await waitFor(() => expect(mocks.list).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "تسجيل دخول مركبة" }));
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: new RegExp(i18n.t("vehicleIntakeWizard.inspection")) })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: i18n.t("vehicleIntakeWizard.cash") }));
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(i18n.t("vehicleIntakeWizard.inspection")) }));
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل مركبة" }));
+    const chooser = within(screen.getByRole("dialog"));
+    expect(chooser.getByRole("button", { name: new RegExp(i18n.t("vehicleIntakeWizard.workshop")) })).toBeVisible();
+    fireEvent.click(chooser.getByRole("button", { name: new RegExp(i18n.t("vehicleIntakeWizard.inspection")) }));
+    expect(screen.queryByTestId("new-entry-url")).toBeNull();
+    fireEvent.click(chooser.getByRole("button", { name: i18n.t("vehicleIntakeWizard.cash") }));
     expect(screen.getByTestId("new-entry-url").textContent).toBe("?channel=cash&purpose=inspection");
+  });
+
+  it("reports a database deadline in Arabic and reloads the same tab on request", async () => {
+    mocks.list.mockRejectedValueOnce({ code: "57014", message: "canceling statement due to statement timeout" });
+    renderList();
+    const alert = within(await screen.findByRole("alert"));
+    expect(alert.getByText("تجاوز تحميل سجلات المركبات مهلة قاعدة البيانات. أعد المحاولة.")).toBeVisible();
+    expect(alert.queryByText(/canceling statement/)).toBeNull();
+    fireEvent.click(alert.getByRole("button", { name: "إعادة تحميل السجلات" }));
+    expect(await screen.findByText("ENT-2026-0001")).toBeVisible();
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(mocks.list.mock.calls[0][0]).toEqual(mocks.list.mock.calls[1][0]);
   });
 
   it("shows the new workflow labels in English when the application language changes", async () => {
@@ -262,7 +275,7 @@ describe("vehicle entry list visit workflow", () => {
     expect(await screen.findByText("ENT-2026-0001")).toBeTruthy();
     expect(screen.getByRole("tab", { name: /In workshop/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /With customer/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Record vehicle arrival" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Register vehicle" })).toBeTruthy();
     expect(within(await visitDetails("ENT-2026-0001")).getByText("Draft")).toBeTruthy();
   });
 

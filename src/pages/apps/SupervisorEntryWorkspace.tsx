@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import Can from "@/components/Can";
 import { VehicleEntryInspectionAction } from "@/components/vehicle-entry/VehicleEntryInspectionAction";
+import { VehicleVisitLocationPanel } from "@/components/vehicle-entry/VehicleVisitLocationPanel";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
@@ -15,6 +16,7 @@ import { queryKeys } from "@/lib/queryKeys";
 import { getVehicleCenterTab, getVehicleVisitDetail } from "@/lib/vehicleVisitLifecycle";
 import { buildVehicleEntryHtml, getVehicleEntry } from "@/lib/vehicleEntryService";
 import { getVehicleEntryPrintSource } from "@/lib/vehicleEntryPrintSource";
+import { buildVehiclePreliminaryInspectionHtml } from "@/lib/vehiclePreliminaryInspectionReport";
 import { getTemplateSettingsAsync } from "@/lib/pdfGenerator";
 import { downloadSanitizedPdf, openAndPrintWindow, openSanitizedPdfWindow } from "@/lib/safePdfWindow";
 import "@/lib/i18n/supervisorEntry";
@@ -22,8 +24,9 @@ import "@/lib/i18n/supervisorWorkspace";
 import {hasUnsavedWork} from "@/lib/unsavedWork";
 import {AlertDialog,AlertDialogAction,AlertDialogCancel,AlertDialogContent,AlertDialogDescription,AlertDialogFooter,AlertDialogHeader,AlertDialogTitle} from "@/components/ui/alert-dialog";
 import { useSupervisorTheme } from "@/hooks/useSupervisorTheme";
-import {isVehicleVisitAwaitingArrival} from '@/lib/vehicleVisitIntake';
+import {isVehicleVisitAwaitingArrival, needsPhysicalIntakeCompletion} from '@/lib/vehicleVisitIntake';
 import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
+import { workshopDateTime } from "@/lib/workshopDateTime";
 import { listVehicleEntryOperationalPhotos } from "@/lib/linkedOperationalDocuments";
 
 const EntryForm = lazy(() => import("@/pages/vehicle-entry/VehicleEntryForm"));
@@ -67,8 +70,9 @@ export default function SupervisorEntryWorkspace({ view = "form" }: { view?: "fo
 
 function SupervisorEntryReceipt() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { profile } = useAuth();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [pdfBusy, setPdfBusy] = useState(false);
   const detail = useQuery({ queryKey: [...queryKeys.vehicleEntries.detail(id),profile?.tenant_id], queryFn: () => getVehicleEntry(id!), enabled: !!id && !!profile?.tenant_id, staleTime: 0 });
   const visit = useQuery({ queryKey: ["vehicle_visit", "supervisor_receipt", profile?.tenant_id, id], queryFn: () => getVehicleVisitDetail(id!, { includeOperationalFile: false }), enabled: !!id && !!profile?.tenant_id, staleTime: 0 });
@@ -86,26 +90,37 @@ function SupervisorEntryReceipt() {
   const vehicle = { ...entry.vehicle, ...entry.vehicle_snapshot };
   const customer = { ...entry.customer, ...entry.customer_snapshot };
   const draft = entry.status === "Draft";
+  const preliminary = entry.vehicle_condition?.preliminary_inspection === true;
+  const completionPending = needsPhysicalIntakeCompletion(entry);
+  const preliminarySnapshot = entry.vehicle_condition?.preliminary_inspection_snapshot;
+  const inspectionTime = preliminarySnapshot
+    ? `${preliminarySnapshot.inspection_date} ${vehicleEntryArrivalTime({arrival_time:preliminarySnapshot.inspection_time,vehicle_condition:{arrival_time_precision:preliminarySnapshot.time_precision}})}`
+    : `${entry.arrival_date} ${vehicleEntryArrivalTime(entry)}`;
+  const actualArrival = workshopDateTime(entry.vehicle_condition?.arrival_confirmation_at);
+  const awaitingArrival = isVehicleVisitAwaitingArrival(visit.data.entry);
+  const terminal = ["delivered", "cancelled"].includes(visit.data.operationalStage);
   const centerTab = getVehicleCenterTab(visit.data);
   const location = visit.data.operationalStage === "delivered" ? "delivered" : visit.data.reviewReason ? "review"
     : visit.data.entry.vehicle_location === "داخل الورشة" ? "inside"
       : visit.data.entry.vehicle_location === "مع العميل" && (centerTab === "with_customer" || isVehicleVisitAwaitingArrival(visit.data.entry)) ? "withCustomer" : "review";
   const base = `/supervisor/entry/${id}`;
 
-  async function pdf(action: "preview" | "print" | "download") {
+  async function pdf(action: "preview" | "print" | "download", originalInspection = false) {
     if (pdfBusy) return;
     const preview = action === "preview" ? window.open("", "_blank") : null;
     if (action === "preview" && !preview) { toast.error(t("supervisorEntry:failed")); return; }
     if (preview) preview.opener = null;
     setPdfBusy(true);
     try {
-      const [fresh] = await Promise.all([detail.refetch(), getTemplateSettingsAsync()]);
+      const [fresh, settings] = await Promise.all([detail.refetch(), getTemplateSettingsAsync()]);
       if (fresh.error || !fresh.data) throw fresh.error || new Error(t("supervisorEntry:failed"));
-      const source = await getVehicleEntryPrintSource(fresh.data);
-      const html = buildVehicleEntryHtml(source);
+      const shortReport = originalInspection || needsPhysicalIntakeCompletion(fresh.data);
+      const source = shortReport ? fresh.data : await getVehicleEntryPrintSource(fresh.data);
+      const language = i18n.language.startsWith("en") ? "en" : "ar";
+      const html = shortReport ? buildVehiclePreliminaryInspectionHtml(source, language, settings) : buildVehicleEntryHtml(source, language);
       if (action === "preview" && preview) openSanitizedPdfWindow(html, preview);
       else if (action === "print") await openAndPrintWindow(html);
-      else await downloadSanitizedPdf(html, source.entry_number || "vehicle-entry");
+      else await downloadSanitizedPdf(html, shortReport ? `${source.entry_number || "vehicle"}-preliminary-inspection` : source.entry_number || "vehicle-entry");
     } catch (error) {
       preview?.close();
       toast.error(error instanceof Error ? error.message : t("supervisorEntry:failed"));
@@ -113,33 +128,40 @@ function SupervisorEntryReceipt() {
   }
 
   return <div className="space-y-5">
-    <header className="space-y-2"><h1 className="text-xl font-bold">{t("supervisorEntry:receipt")} · <bdi>{entry.entry_number}</bdi></h1><p className="text-sm text-muted-foreground">{t("supervisorEntry:saved")}</p></header>
+    <header className="space-y-2"><h1 className="text-xl font-bold">{t(completionPending ? "vehicleIntakeWizard.preliminary.title" : "supervisorEntry:receipt")} · <bdi>{entry.entry_number}</bdi></h1><p className="text-sm text-muted-foreground">{t("supervisorEntry:saved")}</p></header>
     {draft && <p role="status" className="rounded-xl border border-warning/40 bg-warning/5 p-4 text-sm">{t("supervisorEntry:draft")}</p>}
     <div className="grid gap-4 lg:grid-cols-2">
       <Card className="space-y-3 p-4">
         <p className="text-lg font-semibold"><bdi>{[vehicle.plate_letters, vehicle.plate_number].filter(Boolean).join(" ")}</bdi> · {[vehicle.brand || vehicle.make, vehicle.model, vehicle.year].filter(Boolean).join(" ")}</p>
         <p className="text-sm">{t("supervisorEntry:customer")}: {customer.name || "—"} · <bdi>{customer.phone || "—"}</bdi></p>
-        <p className="text-sm">{t(draft ? "supervisorEntry:intakeTime" : "supervisorEntry:arrival")}: <bdi>{entry.arrival_date} {vehicleEntryArrivalTime(entry)}</bdi></p>
+        <p className="text-sm">{t(preliminary ? "vehicleIntakeWizard.preliminary.timing" : draft ? "supervisorEntry:intakeTime" : "supervisorEntry:arrival")}: <bdi>{inspectionTime}</bdi></p>
+        {preliminary && actualArrival.date && <p className="text-sm">{t("vehicleIntakeWizard.preliminary.actualArrival")}: <bdi>{actualArrival.date} {actualArrival.time}</bdi></p>}
         <p className="flex items-center gap-2 text-sm"><MapPin className="h-4 w-4" aria-hidden="true" />{t("supervisorEntry:location")}: <strong>{t(draft ? "supervisorEntry:intakeLocationPending" : `supervisorEntry:${location}`)}</strong></p>
-        <p className="text-sm">{t("supervisorEntry:stage")}: <strong>{t(draft ? "supervisorEntry:intakeDraft" : `vehicleVisit.${visit.data.operationalStage}`)}</strong></p>
+        <p className="text-sm">{t("supervisorEntry:stage")}: <strong>{t(draft ? "supervisorEntry:intakeDraft" : preliminary && awaitingArrival && visit.data.operationalStage === "arrived" ? "vehicleIntakeWizard.preliminary.pendingApproval" : `vehicleVisit.${visit.data.operationalStage}`)}</strong>{preliminary && !draft && awaitingArrival && visit.data.operationalStage === "approved" && <> · {t("vehicleIntakeWizard.preliminary.awaitingArrival")}</>}</p>
       </Card>
       <Card className="space-y-3 p-4">
         <div className="grid gap-2 sm:grid-cols-2">
           <Button variant={draft ? "default" : "outline"} className="min-h-11" asChild>
             <Link to={`${base}/edit`}>{t(draft ? "supervisorEntry:resumeDraft" : "supervisorEntry:edit")}</Link>
           </Button>
-          <Button variant="outline" className="min-h-11" asChild><Link to={`${base}/technical-declaration`}>{t("supervisorEntry:technical")}</Link></Button>
+          {!completionPending && <Button variant="outline" className="min-h-11" asChild><Link to={`${base}/technical-declaration`}>{t("supervisorEntry:technical")}</Link></Button>}
           <VehicleEntryInspectionAction entry={visit.data.entry} tab={centerTab} fromSupervisor />
-          {!draft && !["delivered", "cancelled"].includes(visit.data.operationalStage) && <Button variant="outline" className="min-h-11 whitespace-normal sm:col-span-2" asChild><Link to={`${base}/inspection-release`}>{t("supervisorEntry:temporaryExit")}</Link></Button>}
+          {!draft && !terminal && !completionPending && <Button variant="outline" className="min-h-11 whitespace-normal sm:col-span-2" asChild><Link to={`${base}/inspection-release`}>{t("supervisorEntry:temporaryExit")}</Link></Button>}
         </div>
-        <p className="text-sm text-muted-foreground">{t("supervisorEntry:exitHint")}</p>
+        {!completionPending && <p className="text-sm text-muted-foreground">{t("supervisorEntry:exitHint")}</p>}
         <div className="flex flex-wrap gap-2">
           {(["preview", "print", "download"] as const).map((action) => <Button key={action} disabled={pdfBusy} variant="outline" className="min-h-11 gap-2" onClick={() => void pdf(action)}>
             {pdfBusy ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" /> : action === "preview" ? <FileSearch aria-hidden="true" className="h-4 w-4" /> : action === "print" ? <Printer aria-hidden="true" className="h-4 w-4" /> : <Download aria-hidden="true" className="h-4 w-4" />}{t(`supervisorEntry:${action}`)}
           </Button>)}
+          {!completionPending && preliminarySnapshot && <Button variant="outline" disabled={pdfBusy} className="min-h-11 gap-2" onClick={() => void pdf("preview", true)}><FileSearch className="h-4 w-4" aria-hidden="true" />{t("vehicleIntakeWizard.preliminary.preview")}</Button>}
         </div>
       </Card>
     </div>
+    {!draft && !terminal && completionPending && <VehicleVisitLocationPanel visit={visit.data} onCompleteIntake={() => navigate(`${base}/edit?completeIntake=1`)}
+      onChanged={async () => {
+        const [updatedDetail, updatedVisit] = await Promise.all([detail.refetch(), visit.refetch()]);
+        if (updatedDetail.error || updatedVisit.error) throw updatedDetail.error || updatedVisit.error;
+      }} />}
     <Card className="space-y-3 p-4" aria-labelledby="supervisor-file-photos-title">
       <h2 id="supervisor-file-photos-title" className="font-semibold">{t("supervisorEntry:filePhotos")}</h2>
       {photos.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("supervisorEntry:photosLoading")}</p>

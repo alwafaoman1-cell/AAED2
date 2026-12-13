@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import { buildPartsRequestMessage, buildSupplierPartsRequest, sendWhatsAppAndLog } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 import { readSupervisorOrder, type SupervisorVehicle } from "@/lib/supervisorWorkspace";
 import type { WorkOrder } from "@/lib/workOrdersStore";
 
@@ -54,10 +55,13 @@ export function SupervisorPartsMessenger({ row, order, target, onClose }: {
           selected = data as SupplierRecipient;
         } else if (freshOrder.phone !== recipient.phone || freshOrder.customer !== recipient.name) throw new Error(t("recipientChanged"));
         if (draft(freshOrder, selected) !== message) throw new Error(t("recipientChanged"));
-        await sendWhatsAppAndLog({ message, phone: recipient.phone, workOrderId: freshOrder.cloudId!, kind: "parts_request", recipientName: recipient.name, recipientType: target });
+        return await sendWhatsAppAndLog({ message, phone: recipient.phone, workOrderId: freshOrder.cloudId!, kind: "parts_request", recipientName: recipient.name, recipientType: target });
       } finally { busy.current = false; }
     },
-    onSuccess: () => { toast.success(t("partsSent")); onClose(); },
+    onSuccess: result => {
+      if (isWhatsAppDraft(result)) return;
+      toast.success(t("partsSent")); onClose();
+    },
     onError: (error: Error) => toast.error(error.message || t("partsFailed")),
   });
   return <section className="space-y-3 rounded-xl border border-border bg-muted/30 p-4" aria-label={t("reviewMessage")}>

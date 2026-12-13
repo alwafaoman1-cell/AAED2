@@ -11,6 +11,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { normalizePhone } from "@/lib/phoneUtils";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft, whatsAppText } from "@/lib/messaging/whatsappDraft";
+import { readWhatsAppMode, useWhatsAppMode } from "@/lib/messaging/whatsappMode";
 import { canonicalMediaReference, resolveImageReferences } from "@/lib/vehicleMediaUrls";
 import { getCurrentTenantId } from "@/lib/cloud/createCloudStore";
 import { optimizeWorkOrderPhoto } from "@/lib/workOrderPhotoOptimization";
@@ -39,6 +41,7 @@ const STATUS_LABEL: Record<string, { ar: string; cls: string; icon: any }> = {
 interface Props { jobOrderId: string; customerName?: string; customerPhone?: string; onPhotosChanged?: () => void }
 
 export default function SupplementsSection({ jobOrderId, customerName, customerPhone, onPhotosChanged }: Props) {
+  const mode = useWhatsAppMode();
   const isUuid = UUID_RE.test(jobOrderId);
   const [items, setItems] = useState<Supplement[]>([]);
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
@@ -185,20 +188,26 @@ export default function SupplementsSection({ jobOrderId, customerName, customerP
       const link = (data as any).link as string;
       setLinkDialog({ link });
 
-      // إرسال صامت عبر WhatsApp Meta API الموجودة (إن مُعد)
-      const message = `مرحباً ${customerName || ""}،\nيوجد بنود أعمال إضافية على مركبتك بانتظار موافقتك. الرجاء فتح الرابط لمراجعتها والموافقة:\n${link}\n(صالح 24 ساعة)`;
+      if (!customerPhone || !normalizePhone(customerPhone)) return;
+      const message = whatsAppText(
+        `مرحباً ${customerName || ""}،\nيوجد بنود أعمال إضافية على مركبتك بانتظار موافقتك. الرجاء فتح الرابط لمراجعتها والموافقة:\n${link}\n(صالح 24 ساعة)`,
+        `Hello ${customerName || ""},\nPlease review and approve the additional work on your vehicle using this link. It is valid for 24 hours.\n${link}`,
+      );
       try {
-        await sendWhatsAppMessage({
+        const result = await sendWhatsAppMessage({
+          expectedMode: mode,
           message,
-          phone: customerPhone || "",
+          phone: customerPhone,
           workOrderId: jobOrderId,
           kind: "custom",
           recipientName: customerName || "",
           recipientType: "customer",
         });
-        toast.success("تم إرسال الرابط عبر واتساب");
-      } catch {
-        // fallback: ادعُ المستخدم لإرسال يدوي
+        if (isWhatsAppDraft(result)) return;
+        toast.success(whatsAppText("تم إرسال الرابط عبر واتساب", "Approval link sent via WhatsApp"));
+      } catch (error) {
+        // Never send a parallel SMS after an unsuccessful manual handoff or a mode change.
+        if (mode !== "provider" || await readWhatsAppMode() !== "provider") throw error;
       }
       try {
         await supabase.functions.invoke("send-sms", {
@@ -368,7 +377,7 @@ export default function SupplementsSection({ jobOrderId, customerName, customerP
         <DialogContent dir="rtl">
           <DialogHeader><DialogTitle>تم إنشاء رابط الموافقة</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">صالح لمدة 24 ساعة. تم محاولة إرساله للعميل تلقائياً.</p>
+            <p className="text-sm text-muted-foreground">{whatsAppText("الرابط صالح لمدة 24 ساعة.", "This link is valid for 24 hours.")}</p>
             <div className="flex gap-2">
               <Input readOnly value={linkDialog?.link || ""} className="font-mono text-xs"/>
               <Button size="sm" variant="outline" onClick={() => { navigator.clipboard.writeText(linkDialog!.link); toast.success("نُسخ"); }}>
@@ -379,13 +388,15 @@ export default function SupplementsSection({ jobOrderId, customerName, customerP
               </Button>
               <Button size="sm" variant="outline" onClick={async () => {
                 try {
-                  await sendWhatsAppMessage({
-                    message: `رابط موافقتك على الأعمال الإضافية:\n${linkDialog!.link}\n(صالح 24 ساعة)`,
+                  const result = await sendWhatsAppMessage({
+                    expectedMode: mode,
+                    message: whatsAppText(`رابط موافقتك على الأعمال الإضافية:\n${linkDialog!.link}\n(صالح 24 ساعة)`,
+                      `Review additional work and confirm approval within 24 hours.\n${linkDialog!.link}`),
                     phone: customerPhone,
                     workOrderId: jobOrderId,
                     recipientType: "customer",
                   });
-                  toast.success("تم إرسال رابط الموافقة");
+                  if (!isWhatsAppDraft(result)) toast.success(whatsAppText("تم إرسال رابط الموافقة", "Approval link sent"));
                 } catch (error) {
                   toast.error(error instanceof Error ? error.message : "تعذر إرسال الرابط");
                 }

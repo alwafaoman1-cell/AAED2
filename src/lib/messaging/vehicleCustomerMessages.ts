@@ -7,10 +7,11 @@ import { getReviewVisitContext, isVehicleReviewVisit } from "@/lib/vehicleReview
 import { getInspectionReleaseById, inspectionReleaseMissingFields } from "@/lib/vehicleInspectionRelease";
 import { getIntakeReceiptContext } from "@/lib/vehicleIntakeReceipt";
 import { buildCustomerPortalInvitation } from "@/lib/customerPortalInvitation";
-import { buildUnifiedVehiclePortalUrl, ensureVehicleCustomerPortal, getVehicleCustomerPortalContext, type StaffVehiclePortalContext } from "@/lib/unifiedVehiclePortal";
+import { approveVehicleCustomerPortalDelivery, buildUnifiedVehiclePortalUrl, ensureVehicleCustomerPortal, getVehicleCustomerPortalContext, type StaffVehiclePortalContext } from "@/lib/unifiedVehiclePortal";
 import { normalizePhone } from "@/lib/phoneUtils";
 import { readSystemPreferences } from "@/lib/systemPreferences";
 import { isUuid } from "@/lib/uuid";
+import type { WhatsAppIntent } from "./whatsappDraft";
 import { sendUnifiedMessage, type SendUnifiedMessageResult } from "./messagingService";
 
 export const CUSTOMER_MESSAGE_KINDS = ["portal", "intake_signature", "intake_documents", "review_signature", "review_documents", "approval", "order_signature", "repair_update", "ready_for_pickup", "temporary_release_signature", "temporary_release_documents", "delivery_documents", "follow_up", "custom"] as const;
@@ -25,7 +26,7 @@ export interface VehicleCustomerMessageContext {
   separateFinancialCustomer?: boolean;
   legacyApprovalState: "none" | "queued" | "draft_opened" | "sent_unconfirmed";
   orderAvailable: boolean; workOrderStatus: string; workOrderUpdatedAt: string; readyEvent: string; repairEvent: string;
-  handoverId: string | null; finalDeliveryApproved: boolean;
+  handoverId: string | null; finalDeliveryApproved: boolean; canApproveDelivery: boolean;
   signatureRelease: { id: string; status: string; updatedAt: string; complete: boolean; recipientName: string; recipientPhone: string } | null;
   signedRelease: { id: string; releasedAt: string } | null;
   portal: StaffVehiclePortalContext | null; updatedAt: string; workflowRevision: number | null;
@@ -156,13 +157,18 @@ export async function loadVehicleCustomerMessageContext(entryId: string, expecte
     signatureRelease = { id: saved.id, status: saved.status, updatedAt: saved.updated_at || "", complete: inspectionReleaseMissingFields(saved.form_data).length === 0,
       recipientName: saved.form_data.recipient_name, recipientPhone: normalizePhone(saved.form_data.recipient_phone, prefs.defaultCountryCode) };
   }
-  const handovers = (visit.handovers || []).filter(row => row.status === "finalized" && row.finalized_at && (isReview || row.work_order_id === workOrderId));
-  const handover = handovers[0] || null;
+  const finalized = (visit.handovers || []).filter(row => row.status === "finalized");
+  const handover = finalized.find(row => row.finalized_at && (isReview || row.work_order_id === workOrderId)) || null;
   const vehicle = { ...entry.vehicle, ...entry.vehicle_snapshot };
   const approved = !!claim && ["approved", "paid"].includes(claim.status);
   const workflowApproved = !!visit.workflow && ["approved", "in_progress", "ready", "delivered"].includes(visit.workflow.stage);
   const orderAvailable = !!order && !["cancelled", "closed"].includes(order.status) && (claimId ? ["approved", "paid"].includes(claim?.status) : workflowApproved);
   const finalDeliveryApproved = !!handover && portal?.pending_handover_id === null;
+  // The approval RPC targets the latest final handover by visit. Never guess
+  // between multiple records, or approve a different customer's document.
+  const canApproveDelivery = ["admin", "manager"].includes(actor.role) && finalized.length === 1 && !!handover && isUuid(handover.id)
+    && (entry.vehicle?.customer_id === undefined || entry.vehicle.customer_id === entry.customer_id)
+    && (!portal || (portal.enabled === true && !!portal.token && (finalDeliveryApproved || portal.pending_handover_id === handover.id)));
   let legacyApprovalState: VehicleCustomerMessageContext["legacyApprovalState"] = "none";
   if (approved && workOrderId) {
     const legacy = await supabase.from("customer_notifications").select("id,status,channel,payload")
@@ -186,7 +192,7 @@ export async function loadVehicleCustomerMessageContext(entryId: string, expecte
     workOrderStatus: order?.status || "", workOrderUpdatedAt: order?.updated_at || "",
     readyEvent: String(order?.work_completed_at || claim?.work_completed_at || visit.workflow?.changed_at || entry.updated_at || ""),
     repairEvent: String(order?.updated_at || visit.workflow?.changed_at || entry.updated_at || ""),
-    handoverId: handover?.id || null, finalDeliveryApproved,
+    handoverId: handover?.id || null, finalDeliveryApproved, canApproveDelivery,
     signatureRelease, signedRelease: signedReleases[0] ? { id: signedReleases[0].id, releasedAt: signedReleases[0].released_at! } : null,
     portal: portal || null, updatedAt: String(entry.updated_at || ""), workflowRevision: visit.workflow?.revision ?? null,
   };
@@ -237,7 +243,7 @@ const BODIES: Record<"ar" | "en", Record<VehicleCustomerMessageKind, string>> = 
     ready_for_pickup: "المركبة جاهزة لمرحلة التسليم. يرجى التواصل معنا لتنسيق موعد الاستلام وإحضار وصل الاستلام. لا تسجل هذه الرسالة تسليم المركبة.",
     temporary_release_signature: "يرجى مراجعة وتوقيع محضر المعاينة والخروج المؤقت داخل البوابة. طلب التوقيع لا يسجل خروج المركبة، وهذا ليس تسليم إصلاح نهائيًا.",
     temporary_release_documents: "محضر المعاينة والخروج المؤقت الموقع متاح للقراءة داخل البوابة. لا يُطلب توقيع جديد، وهذا ليس تسليم إصلاح نهائيًا.",
-    delivery_documents: "محضر التسليم النهائي المعتمد وتأكيد التسليم متاحان للمراجعة داخل البوابة.",
+    delivery_documents: "بعد التحقق من اللوحة سيفتح محضر التسليم النهائي. راجع حالة المركبة والشروط وبيانات المستلم، ثم وقّع تأكيد الاستلام ونزّل مستندك.",
     follow_up: "نشكركم على ثقتكم بعد استلام المركبة. يمكنكم مراجعة المستندات والتواصل معنا بشأن أي ملاحظات من البوابة.",
     custom: "نحن في خدمتكم لأي استفسار يتعلق بالمركبة. يمكنكم مراجعة المستندات والتحديثات من البوابة الموحدة.",
   },
@@ -253,7 +259,7 @@ const BODIES: Record<"ar" | "en", Record<VehicleCustomerMessageKind, string>> = 
     ready_for_pickup: "Your vehicle is ready for the delivery stage. Please contact us to arrange collection and bring your intake receipt. This message does not record vehicle delivery.",
     temporary_release_signature: "Please review and sign the inspection and temporary-release report inside the portal. Requesting a signature does not record vehicle exit and is not final repair handover.",
     temporary_release_documents: "Your signed inspection and temporary-release report is available as a read-only copy in the portal. No new signature is requested. This is not final repair handover.",
-    delivery_documents: "Your approved final-delivery document and delivery confirmation are available to review inside the portal.",
+    delivery_documents: "After plate verification, the final delivery section will open. Review the vehicle condition, terms and recipient details, then sign the confirmation and download your document.",
     follow_up: "Thank you for your trust after collecting your vehicle. Review your documents and contact us about any observations through the portal.",
     custom: "We are available for questions about your vehicle. Review your documents and updates in the single customer portal.",
   },
@@ -273,11 +279,17 @@ function eventKey(context: VehicleCustomerMessageContext, kind: VehicleCustomerM
     default: return "invitation";
   }
 }
+function messagePortalUrl(context: VehicleCustomerMessageContext, kind: VehicleCustomerMessageKind) {
+  if (!context.portal?.token) fail("PORTAL_REQUIRED");
+  const url = buildUnifiedVehiclePortalUrl(context.portal.token);
+  if (kind !== "delivery_documents") return url;
+  if (!isUuid(context.handoverId)) fail("DELIVERY_REQUIRED");
+  return url + "#delivery=" + context.handoverId;
+}
 function buildDraft(context: VehicleCustomerMessageContext, kind: VehicleCustomerMessageKind, language: "ar" | "en"): VehicleCustomerMessageDraft {
   const eligibility = vehicleCustomerMessageAvailability(context, kind);
   if (!eligibility.available) fail(eligibility.reason!);
-  if (!context.portal?.token) fail("PORTAL_REQUIRED");
-  const url = buildUnifiedVehiclePortalUrl(context.portal.token);
+  const url = messagePortalUrl(context, kind);
   const recipientName = kind === "temporary_release_signature" ? context.signatureRelease!.recipientName : context.customerName;
   const recipientPhone = kind === "temporary_release_signature" ? context.signatureRelease!.recipientPhone : context.phone;
   const invitation = buildCustomerPortalInvitation({ customerName: recipientName, vehicleMake: context.vehicleMake, vehicleModel: context.vehicleModel, vehicleYear: context.vehicleYear, url }, language);
@@ -290,8 +302,8 @@ function buildDraft(context: VehicleCustomerMessageContext, kind: VehicleCustome
   return { context, kind, language, body, url, idempotencyKey, fingerprint: vehicleCustomerMessageFingerprint(context), recipientPhone, recipientName };
 }
 
-/** The only optional write before Send is explicitly preparing a missing portal.
- * Existing paused/expired links are never enabled or rotated here. */
+/** Ordinary preview can only prepare a missing portal. It never approves
+ * visibility or enables/rotates a paused or expired link. */
 export async function prepareVehicleCustomerMessage(entryId: string, kind: VehicleCustomerMessageKind, language: "ar" | "en", expectedTenant: string): Promise<VehicleCustomerMessageDraft> {
   if (!CUSTOMER_MESSAGE_KINDS.includes(kind)) fail("IDENTITY");
   const context = await loadVehicleCustomerMessageContext(entryId, expectedTenant);
@@ -307,10 +319,32 @@ export async function prepareVehicleCustomerMessage(entryId: string, kind: Vehic
   return buildDraft(context, kind, language);
 }
 
+/** Explicit manager action. Only portal preparation and delivery visibility may
+ * change between selecting the document, approving it, and opening its preview. */
+export async function approveVehicleDeliveryAndPrepareMessage(
+  expected: VehicleCustomerMessageContext, kind: VehicleCustomerMessageKind, language: "ar" | "en", isCurrent: () => boolean,
+): Promise<VehicleCustomerMessageDraft> {
+  if (!expected.canApproveDelivery || vehicleCustomerMessageAvailability(expected, kind).reason !== "MANAGER_APPROVAL_REQUIRED") fail("FORBIDDEN");
+  const readVisit = async () => {
+    const fresh = await loadVehicleCustomerMessageContext(expected.entryId, expected.tenantId);
+    const unchanged = { ...fresh, portal: expected.portal, finalDeliveryApproved: expected.finalDeliveryApproved };
+    if (!isCurrent() || !fresh.canApproveDelivery || vehicleCustomerMessageFingerprint(unchanged) !== vehicleCustomerMessageFingerprint(expected)
+      || (expected.portal && fresh.portal?.token !== expected.portal.token)) fail("STALE");
+    return fresh;
+  };
+  const current = await readVisit();
+  if (current.finalDeliveryApproved) return buildDraft(current, kind, language);
+  if (vehicleCustomerMessageAvailability(current, kind).reason !== "MANAGER_APPROVAL_REQUIRED") fail("STALE");
+  const approved = await approveVehicleCustomerPortalDelivery(expected.entryId);
+  const saved = await readVisit();
+  if (!approved?.token || saved.portal?.token !== approved.token || !saved.portal.enabled || !saved.finalDeliveryApproved) fail("STALE");
+  return buildDraft(saved, kind, language);
+}
+
 export async function verifyVehicleCustomerMessageDraft(draft: VehicleCustomerMessageDraft): Promise<VehicleCustomerMessageContext> {
   const context = await loadVehicleCustomerMessageContext(draft.context.entryId, draft.context.tenantId);
   if (vehicleCustomerMessageFingerprint(context) !== draft.fingerprint || !context.portal?.token
-    || buildUnifiedVehiclePortalUrl(context.portal.token) !== draft.url) fail("STALE");
+    || messagePortalUrl(context, draft.kind) !== draft.url) fail("STALE");
   const availability = vehicleCustomerMessageAvailability(context, draft.kind);
   if (!availability.available) fail(availability.reason!);
   const phone = draft.kind === "temporary_release_signature" ? context.signatureRelease!.recipientPhone : context.phone;
@@ -319,12 +353,13 @@ export async function verifyVehicleCustomerMessageDraft(draft: VehicleCustomerMe
   return context;
 }
 
-export async function sendVehicleCustomerMessage(draft: VehicleCustomerMessageDraft, reviewedBody: string, isCurrent: () => boolean = () => true): Promise<SendUnifiedMessageResult> {
+export async function sendVehicleCustomerMessage(draft: VehicleCustomerMessageDraft, reviewedBody: string, isCurrent: () => boolean = () => true, intent: WhatsAppIntent = {}): Promise<SendUnifiedMessageResult> {
   if (!reviewedBody.trim() || reviewedBody.length > 4000) fail("BODY");
   const current = await verifyVehicleCustomerMessageDraft(draft);
   if (!isCurrent()) fail("STALE");
   // Preserve the prepared logical event across retries, edited text and language.
   return sendUnifiedMessage({ channel: "whatsapp", recipientPhone: draft.recipientPhone, body: reviewedBody.trim(),
+    whatsapp: Object.assign(intent, { tenantId: current.tenantId, userId: current.actorId, isCurrent }),
     templateType: `vehicle_customer_${draft.kind}`, idempotencyKey: draft.idempotencyKey, customerId: current.customerId,
     vehicleId: current.vehicleId, workOrderId: current.separateFinancialCustomer ? null : current.workOrderId,
     claimId: current.separateFinancialCustomer ? null : current.claimId, shortLink: draft.url });

@@ -16,7 +16,9 @@ const PHOTO_LABELS = {
 type EntryMedia = { id: string; file_name?: string; storage_path?: string; media_type?: string; category?: string; url?: string; public_url?: string };
 
 export function VehicleEntryReviewStep({ editor, compact = false }: { editor: VehicleEntryEditor; compact?: boolean }) {
+  const preliminary = editor.isPreliminaryInspection;
   const DetailSection = compact ? EntryDisclosure : Section;
+  const PhotoSection = preliminary ? Section : DetailSection;
   const { t, i18n } = useTranslation();
   const isEnglish = (i18n.resolvedLanguage || i18n.language || "ar").startsWith("en");
   const { form, patch, detail, pendingPhotos, photoInputRef, documentInputRef, stageEntryPhoto, activePhotoCategory,
@@ -26,6 +28,7 @@ export function VehicleEntryReviewStep({ editor, compact = false }: { editor: Ve
   const signatures = currentVehicleEntrySignatures(detail.data || {});
   const deliveredSignature = signatures.find((s) => s.signature_role === "delivered_by");
   const receiverSignature = signatures.find((s) => s.signature_role === "receiver");
+  const photoSlots = preliminary ? ENTRY_PHOTO_SLOTS.filter(({ key }) => key === "main_damage" || key === "plate_number") : ENTRY_PHOTO_SLOTS;
   function mediaCategory(media: EntryMedia) {
     const photoLabel = PHOTO_LABELS[media.category as keyof typeof PHOTO_LABELS];
     if (photoLabel) return t(`vehicleIntakeWizard.${photoLabel}`);
@@ -46,23 +49,23 @@ export function VehicleEntryReviewStep({ editor, compact = false }: { editor: Ve
   }
 
   return <>
-    {!compact && <Section title={t("vehicleIntakeWizard.conditionTitle")}>
+    {!compact && !preliminary && <Section title={t("vehicleIntakeWizard.conditionTitle")}>
       <p className="font-semibold">{vehicleRunningStatusLabel(form.condition.running_status, i18n.language)}</p>
       <p>{t("vehicleIntakeWizard.odometer")}: <bdi>{form.vehicle.mileage || "—"}</bdi></p>
     </Section>}
-    <DetailSection title={t("vehicleIntakeWizard.photos")} desc={t("vehicleIntakeWizard.photoHint")}>
+    <PhotoSection title={t(preliminary ? "vehicleIntakeWizard.preliminary.photos" : "vehicleIntakeWizard.photos")} desc={preliminary ? undefined : t("vehicleIntakeWizard.photoHint")}>
       <input ref={photoInputRef} type="file" accept="image/*" className="hidden" aria-label={t("vehicleIntakeWizard.choosePhoto")} onChange={(e) => {
         stageEntryPhoto(activePhotoCategory, e.target.files?.[0]);
         e.currentTarget.value = "";
       }} />
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{ENTRY_PHOTO_SLOTS.map((slot) => {
+      <div className={preliminary ? "grid grid-cols-2 gap-3" : "grid grid-cols-2 gap-3 md:grid-cols-4"}>{photoSlots.map((slot) => {
         const pending = pendingPhotos.find((photo) => photo.category === slot.key);
         const existing = (detail.data?.vehicle_media || []).find((media: EntryMedia) => media.category === slot.key && media.media_type === "image");
         const previewUrl = pending?.previewUrl || existing?.url || existing?.public_url;
         const category = t(`vehicleIntakeWizard.${PHOTO_LABELS[slot.key]}`);
         return <div key={slot.key} className="relative overflow-hidden rounded-xl border border-dashed border-border bg-muted/30">
           <button type="button" aria-label={t(`vehicleIntakeWizard.views.${previewUrl ? "replacePhoto" : "addPhoto"}`, { category })} disabled={uploading}
-            className="flex h-36 w-full flex-col items-center justify-center gap-2 p-2 hover:bg-muted/60 disabled:opacity-60" onClick={() => {
+            className={`flex ${preliminary ? "h-24" : "h-36"} w-full flex-col items-center justify-center gap-2 p-2 hover:bg-muted/60 disabled:opacity-60`} onClick={() => {
               setActivePhotoCategory(slot.key);
               setTimeout(() => photoInputRef.current?.click(), 0);
             }}>
@@ -73,28 +76,28 @@ export function VehicleEntryReviewStep({ editor, compact = false }: { editor: Ve
         </div>;
       })}</div>
       {pendingPhotos.length > 0 && <p role="status" className="text-xs font-medium text-info">{t("vehicleIntakeWizard.views.stagedPhotos", { count: pendingPhotos.length })}</p>}
-      <h3 className="text-sm font-semibold">{t("vehicleIntakeWizard.views.additionalPhotos")}</h3>
-      {additionalPhotos.length ? <div className="grid grid-cols-1 gap-2 md:grid-cols-3">{additionalPhotos.map(attachment)}</div> : <p className="text-sm text-muted-foreground">{t("vehicleIntakeWizard.views.emptyPhotos")}</p>}
-    </DetailSection>
-    <DetailSection title={t("vehicleIntakeWizard.documents")}>
+      {(!preliminary || additionalPhotos.length > 0) && <><h3 className="text-sm font-semibold">{t("vehicleIntakeWizard.views.additionalPhotos")}</h3>
+        {additionalPhotos.length ? <div className="grid grid-cols-1 gap-2 md:grid-cols-3">{additionalPhotos.map(attachment)}</div> : <p className="text-sm text-muted-foreground">{t("vehicleIntakeWizard.views.emptyPhotos")}</p>}</>}
+    </PhotoSection>
+    {(!preliminary || form.id) && <DetailSection title={t("vehicleIntakeWizard.documents")}>
       <input ref={documentInputRef} type="file" multiple accept="image/*,application/pdf" className="hidden" aria-label={t("vehicleIntakeWizard.uploadDocument")} onChange={(e) => void handleUpload(e.target.files, "document")} />
       <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" disabled={uploading || !form.id} onClick={() => documentInputRef.current?.click()}>{t("vehicleIntakeWizard.uploadDocument")}</Button>
         {!form.id && <span className="text-xs text-muted-foreground">{t("vehicleIntakeWizard.saveBeforeDocuments")}</span>}
         {uploading && <span role="status" className="text-xs text-muted-foreground">{t("vehicleIntakeWizard.views.uploading")}</span>}
       </div>
       {documents.length ? <div className="grid grid-cols-1 gap-2 md:grid-cols-3">{documents.map(attachment)}</div> : <p className="text-sm text-muted-foreground">{t("vehicleIntakeWizard.emptyDocuments")}</p>}
-    </DetailSection>
-    <DetailSection title={t("vehicleIntakeWizard.declaration")} desc={t("vehicleIntakeWizard.views.declarationHint")}>
+    </DetailSection>}
+    {!preliminary && <DetailSection title={t("vehicleIntakeWizard.declaration")} desc={t("vehicleIntakeWizard.views.declarationHint")}>
       <div className={`grid grid-cols-1 gap-3 ${!isEnglish ? "lg:grid-cols-2" : ""}`}>
         {!isEnglish && <Field label={t("vehicleIntakeWizard.declarationArabic")}><Textarea dir="rtl" rows={7} value={form.declaration_ar} onChange={(e) => patch({ declaration_ar: e.target.value })} /></Field>}
         <Field label={t("vehicleIntakeWizard.declarationEnglish")}><Textarea dir="ltr" rows={7} value={form.declaration_en} onChange={(e) => patch({ declaration_en: e.target.value })} /></Field>
       </div>
-    </DetailSection>
-    <DetailSection title={t("vehicleIntakeWizard.signatures")} desc={t("vehicleIntakeWizard.paperSignature")}>
+    </DetailSection>}
+    {!preliminary && !editor.isCompletingPhysicalIntake && <DetailSection title={t("vehicleIntakeWizard.signatures")} desc={t("vehicleIntakeWizard.paperSignature")}>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>{deliveredSignature?.signature_data_url && <img className="h-24 max-w-full object-contain" src={deliveredSignature.signature_data_url} alt={t("vehicleIntakeWizard.customerSignature")} />}<SignaturePad title={t("vehicleIntakeWizard.customerSignature")} disabled={!form.id || editor.hasDraftChanges || Boolean(deliveredSignature)} onSave={(dataUrl) => void handleSignature("delivered_by", dataUrl)} /></div>
         <div>{receiverSignature?.signature_data_url && <img className="h-24 max-w-full object-contain" src={receiverSignature.signature_data_url} alt={t("vehicleIntakeWizard.receiverSignature")} />}<SignaturePad title={t("vehicleIntakeWizard.receiverSignature")} disabled={!form.id || editor.hasDraftChanges || Boolean(receiverSignature)} onSave={(dataUrl) => void handleSignature("receiver", dataUrl)} /></div>
       </div>
-    </DetailSection>
+    </DetailSection>}
   </>;
 }

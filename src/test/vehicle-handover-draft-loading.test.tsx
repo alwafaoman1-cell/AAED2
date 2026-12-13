@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {MemoryRouter} from 'react-router-dom';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
@@ -50,6 +50,7 @@ describe('handover draft read before editing',()=>{
     expect(mocks.save).not.toHaveBeenCalled();expect(mocks.finalize).not.toHaveBeenCalled();
     await act(async()=>resolve(null));
     const label=await screen.findByText('رقم هوية المستلم');
+    expect(screen.queryByText('رقم التسليم')).toBeNull();
     const input=label.parentElement!.querySelector('input')!;
     fireEvent.change(input,{target:{value:'QA-TEST-ID'}});
     expect(input.value).toBe('QA-TEST-ID');expect(mocks.load).toHaveBeenCalledTimes(1);
@@ -61,6 +62,19 @@ describe('handover draft read before editing',()=>{
     mocks.load.mockResolvedValueOnce(null);fireEvent.click(screen.getByRole('button',{name:'إعادة قراءة المسودة'}));
     await screen.findByText('رقم هوية المستلم');expect(mocks.load).toHaveBeenCalledTimes(2);
     expect(mocks.save).not.toHaveBeenCalled();expect(mocks.finalize).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['ar','نموذج خروج وتسليم المركبة','رقم التسليم'],
+    ['en','Vehicle Exit & Handover Form','Delivery number'],
+  ])('places the saved delivery number in the header in %s',async(language,title,label)=>{
+    await i18n.changeLanguage(language);
+    mocks.load.mockResolvedValue({recordId:'handover',receiptNumber:'HND-2026-0042',status:'finalized'});
+    show();
+    const heading=await screen.findByRole('heading',{name:new RegExp(title)});
+    const header=within(heading.parentElement!);
+    expect(header.getByText(label)).toBeVisible();
+    expect(header.getByText('HND-2026-0042')).toHaveAttribute('dir','ltr');
+    expect(mocks.save).not.toHaveBeenCalled();
   });
 });
 

@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { toE164, isValidE164 } from "@/lib/phoneUtils";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 
 interface Props {
   open: boolean;
@@ -35,7 +36,8 @@ export default function SmsDialog({ open, onOpenChange, customer }: Props) {
     if (!customer.phone) { toast.error("لا يوجد رقم جوال"); return; }
     if (!text.trim()) { toast.error("اكتب نص الرسالة"); return; }
     try {
-      await sendWhatsAppMessage({ message: text, phone: customer.phone, recipientName: customer.name, recipientType: "customer" });
+      const result = await sendWhatsAppMessage({ message: text, phone: customer.phone, recipientName: customer.name, recipientType: "customer" });
+      if (isWhatsAppDraft(result)) return;
       toast.success("تم إرسال الرسالة عبر واتساب");
       onOpenChange(false);
     } catch (error) {

@@ -209,6 +209,7 @@ import { setTemplateQueryClient } from "@/lib/printTemplates/resolver";
 import AutoTranslateBoot from "@/i18n/AutoTranslateBoot";
 import KeyboardShortcuts from "@/components/KeyboardShortcuts";
 import SystemPreferencesBoot from "@/components/SystemPreferencesBoot";
+import WhatsAppDraftDialog from "@/components/whatsapp/WhatsAppDraftDialog";
 import UnsavedWorkGuard from "@/components/UnsavedWorkGuard";
 import AccountingSetupRouteGuard from "@/components/accounting/AccountingSetupRouteGuard";
 import AccountingReportsRouteGuard from "@/components/accounting/AccountingReportsRouteGuard";
@@ -256,6 +257,7 @@ const App = () => (
           <FeatureProvider>
           <AutoTranslateBoot />
           <SystemPreferencesBoot />
+          <WhatsAppDraftDialog />
           <UnsavedWorkGuard />
           <KeyboardShortcuts />
           <Suspense fallback={<RouteFallback />}>

@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-const api = vi.hoisted(() => ({ unlock: vi.fn(), read: vi.fn(), document: vi.fn(), media: vi.fn(), sign: vi.fn(), signOrder: vi.fn(), signRelease: vi.fn(), feedback: vi.fn(), note: vi.fn(), pad: vi.fn(), context: vi.fn(), ensure: vi.fn(), toggle: vi.fn(), approve: vi.fn(), html: vi.fn(), send: vi.fn(), success: vi.fn(), failure: vi.fn(), role: "manager", language: "en" }));
-vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc: vi.fn(), functions: { invoke: vi.fn() } } }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: { language: api.language, changeLanguage: vi.fn() } }) }));
+const api = vi.hoisted(() => ({ unlock: vi.fn(), read: vi.fn(), document: vi.fn(), media: vi.fn(), sign: vi.fn(), signOrder: vi.fn(), signRelease: vi.fn(), feedback: vi.fn(), note: vi.fn(), pad: vi.fn(), context: vi.fn(), ensure: vi.fn(), toggle: vi.fn(), approve: vi.fn(), html: vi.fn(), generatePdf: vi.fn(), downloadPdf: vi.fn(), send: vi.fn(), success: vi.fn(), failure: vi.fn(), role: "manager", language: "en" }));
+vi.mock("@/integrations/supabase/client", () => ({ supabase: { auth: { onAuthStateChange: vi.fn() }, rpc: vi.fn(), functions: { invoke: vi.fn() } } }));
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react-i18next")>(),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: api.language, changeLanguage: vi.fn() } }),
+}));
 vi.mock("@/contexts/useAuth", () => ({ useAuth: () => ({ profile: { tenant_id: "tenant" }, hasRole: (...roles: string[]) => roles.includes(api.role) }) }));
 vi.mock("sonner", () => ({ toast: { success: api.success, error: api.failure, info: vi.fn() } }));
 vi.mock("@/lib/vehicleIntakeReceipt", () => ({ buildIntakeReceiptHtml: api.html }));
+vi.mock("@/lib/htmlToPdf", () => ({ generatePdfFromHtml: api.generatePdf, DEFAULT_MARGINS: { top: 12, right: 10, bottom: 14, left: 10 } }));
+vi.mock("@/lib/pdfFileDownload", () => ({ downloadPdfBlob: api.downloadPdf }));
 vi.mock("@/lib/partsWhatsApp", () => ({ sendWhatsAppMessage: api.send }));
 vi.mock("@/components/vehicle-entry/VehicleCustomerMessageCenter", () => ({ default: () => null }));
 vi.mock("@/components/ElectronicSignaturePad", () => ({ default: ({ onChange, value, compactOutput }: { onChange: (value: string) => void; value: string; compactOutput: boolean }) => { api.pad(compactOutput); return <div><button type="button" onClick={() => onChange("data:image/png;base64,AA==")}>Draw signature</button><output data-testid="signature-value">{value}</output></div>; } }));
@@ -46,12 +51,22 @@ async function unlock() {
   await screen.findByText("Private Customer");
 }
 const ink = "data:image/png;base64,AA==";
+async function dismissIntakeSuccess() {
+  fireEvent.keyDown(await screen.findByRole("dialog", { name: "Signature saved and receipt issued" }), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
 function pendingIntake() {
   Object.assign(portal.entries[0], { signed: false, legacy_signature: false, has_frozen_document: false, signer_name: undefined, signer_id_number: undefined, signed_at: undefined, signature_data_url: undefined, signature_id: undefined, receipt_id: undefined, receipt_number: undefined });
 }
+function intakeIdentityField(field: "name" | "id") {
+  const name = field === "name"
+    ? api.language === "ar" ? "اسم مُسلّم المركبة الكامل" : "Vehicle deliverer's full name"
+    : api.language === "ar" ? "رقم بطاقة مُسلّم المركبة" : "Vehicle deliverer's ID number";
+  return screen.getByRole<HTMLInputElement>("textbox", { name });
+}
 function enterIntakeIdentity(name = "Actual Deliverer", idNumber = "00123AB") {
-  fireEvent.change(screen.getByLabelText(api.language === "ar" ? "اسم مُسلّم المركبة الكامل" : "Vehicle deliverer's full name"), { target: { value: name } });
-  fireEvent.change(screen.getByLabelText(api.language === "ar" ? "رقم بطاقة مُسلّم المركبة" : "Vehicle deliverer's ID number"), { target: { value: idNumber } });
+  fireEvent.change(intakeIdentityField("name"), { target: { value: name } });
+  fireEvent.change(intakeIdentityField("id"), { target: { value: idNumber } });
 }
 function intakeResult(name = "Actual Deliverer", idNumber = "00123AB", revision = portal.entries[0].revision): VehiclePortalIntakeSignature {
   return { signed: true, entry_id: portal.entries[0].id, revision, signer_name: name, signer_id_number: idNumber, signature_id: "signature-new", receipt_id: "receipt-new", receipt_number: "RCPT-NEW" };
@@ -65,6 +80,21 @@ function renderStaff(ownershipMismatch = false) {
 }
 
 describe("protected vehicle portal UI", () => {
+  it.each(["ar", "en"])("shows confirmed workshop arrival in Oman after a preliminary inspection (%s)", async (language) => {
+    api.language = language;
+    portal.entries[0].vehicle_condition = { preliminary_inspection: true, arrival_confirmation_at: "2026-12-12T08:30:00Z" };
+    renderPortal();
+    await unlock();
+    expect(screen.getByText("2026-12-12 12:30:00")).toBeTruthy();
+    expect(screen.queryByText("2026-11-14 09:30")).toBeNull();
+  });
+  it.each(["ar", "en"])("keeps the regular intake date and time (%s)", async (language) => {
+    api.language = language;
+    portal.entries[0].vehicle_condition = null;
+    renderPortal();
+    await unlock();
+    expect(screen.getByText("2026-11-14 09:30")).toBeTruthy();
+  });
   it("performs no sensitive reads or media requests before plate verification", () => {
     renderPortal();
     expect(api.read).not.toHaveBeenCalled(); expect(api.document).not.toHaveBeenCalled(); expect(api.media).not.toHaveBeenCalled();
@@ -93,8 +123,43 @@ describe("protected vehicle portal UI", () => {
     expect(screen.getByRole("button", { name: "Final delivery Not enabled yet" })).toBeDisabled();
     expect(screen.getByText("Review visit linked to the previous intake")).toBeVisible();
     expect(screen.getByText("Not running")).toBeVisible(); expect(screen.getByText("New bumper scratch")).toBeVisible();
+    expect(screen.getByText("Vehicle condition at intake")).toBeVisible();
+    expect(screen.getByText("Stopped engine")).toBeVisible();
     expect(screen.queryByText("Hidden work")).toBeNull(); expect(screen.queryByText("Hidden Recipient")).toBeNull();
     expect(storage).not.toHaveBeenCalled();
+  });
+  it("renders the horizontal damage map and keeps the details of marks without a recorded position", async () => {
+    pendingIntake();
+    portal.entries[0].visible_damage = "Bumper damage at arrival";
+    portal.entries[0].damage_marks = [
+      { mark_number: 1, damage_type: "Scratch", vehicle_part: "Bumper", description: "Long scrape", expected_action: "Inspect paint", x: 20, y: 30 },
+      { mark_number: 2, damage_type: "Chip", vehicle_part: "Door", description: "Position not recorded", expected_action: null, x: null, y: null },
+    ];
+    renderPortal();
+    await unlock();
+    const damage = within(screen.getByRole("region", { name: "Damage map and details" }));
+    const diagram = damage.getByAltText("Horizontal vehicle diagram, front on the left");
+    const map = within(diagram.parentElement!);
+    expect(map.getByText("1")).toHaveStyle({ left: "30%", top: "80%" });
+    expect(map.queryByText("2")).toBeNull();
+    expect(damage.getByText("Bumper damage at arrival")).toBeVisible();
+    const details = within(damage.getByRole("list", { name: "Recorded damage details" }));
+    expect(details.getByText("Long scrape")).toBeVisible();
+    expect(details.getByText(/Inspect paint/)).toBeVisible();
+    expect(details.getByText("Position not recorded")).toBeVisible();
+  });
+  it("loads the selected intake revision's photos through the protected session", async () => {
+    pendingIntake();
+    api.media.mockResolvedValue([{ id: "one", url: "https://storage.example/intake-photo", caption: "Bumper at intake" }]);
+    renderPortal();
+    await unlock();
+    expect(api.media).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "View vehicle condition photos" }));
+    const gallery = within(await screen.findByRole("region", { name: "Vehicle condition photos" }));
+    expect(api.media).toHaveBeenCalledExactlyOnceWith("first-token", "secret-session", "entry", 3);
+    expect(gallery.getByRole("img", { name: "Bumper at intake" })).toHaveAttribute("src", "https://storage.example/intake-photo");
+    fireEvent.click(screen.getByRole("button", { name: "Lock portal" }));
+    expect(screen.queryByRole("region", { name: "Vehicle condition photos" })).toBeNull();
   });
   it.each(["ar", "en"].flatMap(language => [undefined, null, "", "   "].map(reviewSource => ({ language, reviewSource }))))("hides review-only damage for an initial intake ($language / $reviewSource)", async ({ language, reviewSource }) => {
     api.language = language; pendingIntake();
@@ -160,7 +225,9 @@ describe("protected vehicle portal UI", () => {
     expect(api.read).not.toHaveBeenCalled(); expect(screen.queryByText("Private Customer")).toBeNull();
   });
   it("downloads only signed, session-bound combined documents without staff share controls", async () => {
-    renderPortal(); await unlock(); fireEvent.click(screen.getByRole("button", { name: /Receipt with intake form/ }));
+    renderPortal(); await unlock();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Receipt with intake form/ }));
     expect(await screen.findByTestId("document-preview")).toHaveAttribute("data-share", "false");
     expect(api.document).toHaveBeenCalledWith("first-token", "secret-session", "entry");
     expect(api.html).toHaveBeenCalledWith(expect.objectContaining({ entry: { id: "entry" } }), "en", true);
@@ -210,7 +277,7 @@ describe("protected vehicle portal UI", () => {
     fireEvent.focus(window);
     const submit = await screen.findByRole("button", { name: "Submit and save signature" });
     expect(submit).toBeDisabled(); expect(screen.getByTestId("signature-value")).toHaveTextContent("");
-    expect(screen.queryByRole("heading", { name: "Retained previous signature" })).toBeNull(); expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Retained previous signature" })).toBeNull(); expect(screen.queryByAltText("Saved signature")).toBeNull();
     expect(api.sign).not.toHaveBeenCalled();
     enterIntakeIdentity("New revision signer", "00NEW1");
     api.sign.mockImplementation(async () => { const result = intakeResult("New revision signer", "00NEW1"); freezeIntake(result, "data:image/png;base64,NEW="); return result; });
@@ -218,6 +285,7 @@ describe("protected vehicle portal UI", () => {
     fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(submit);
     await screen.findByText("Signer: New revision signer");
     expect(api.sign).toHaveBeenCalledWith("first-token", "secret-session", expect.objectContaining({ revision: 2, legacy_signature: false, signed: false }), "New revision signer", "00NEW1", "data:image/png;base64,AA==", true);
+    await dismissIntakeSuccess();
     expect(screen.getByRole("button", { name: /Receipt with intake form/ })).toBeVisible();
     expect(screen.getByAltText("Saved signature")).toHaveAttribute("src", "data:image/png;base64,NEW=");
   });
@@ -226,7 +294,7 @@ describe("protected vehicle portal UI", () => {
     api.sign.mockImplementation(async () => { const result = intakeResult(); freezeIntake(result); return result; });
     renderPortal(); await unlock();
     const submit = screen.getByRole("button", { name: "Submit and save signature" }); expect(submit).toBeDisabled();
-    expect(screen.getByLabelText("Vehicle deliverer's full name")).toHaveValue("");
+    expect(intakeIdentityField("name")).toHaveValue("");
     enterIntakeIdentity();
     fireEvent.click(screen.getByRole("button", { name: "Draw signature" })); expect(submit).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(submit);
@@ -237,12 +305,67 @@ describe("protected vehicle portal UI", () => {
     expect(api.pad.mock.calls.every(([compact]) => compact === false)).toBe(true);
     expect(screen.queryByRole("button", { name: "Submit and save signature" })).toBeNull();
   });
+  it.each([
+    ["en", "Submit and save signature", "Signature saved and receipt issued", "Download vehicle intake form and receipt"],
+    ["ar", "إرسال التوقيع وحفظه", "تم حفظ التوقيع وإصدار الوصل", "تحميل نموذج دخول المركبة والوصل"],
+  ] as const)("offers the frozen combined PDF only after confirmed intake signing in %s", async (language, submitLabel, title, downloadLabel) => {
+    api.language = language;
+    pendingIntake();
+    const signed = intakeResult();
+    const frozen = { entry: { id: "entry" }, receipt: { id: signed.receipt_id, receipt_number: signed.receipt_number }, revision: signed.revision };
+    const pdf = new Blob(["PDF"], { type: "application/pdf" });
+    api.document.mockResolvedValue(frozen);
+    api.generatePdf.mockResolvedValue(pdf);
+    api.sign.mockResolvedValue(signed);
+    renderPortal();
+    await unlock();
+    let confirmRead: ((saved: VehiclePortalData) => void) | undefined;
+    api.read.mockImplementationOnce(() => new Promise<VehiclePortalData>((resolve) => { confirmRead = resolve; }));
+    enterIntakeIdentity();
+    fireEvent.click(screen.getByRole("button", { name: "Draw signature" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: submitLabel }));
+    await waitFor(() => expect(confirmRead).toBeDefined());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.document).not.toHaveBeenCalled();
+    freezeIntake(signed);
+    await act(async () => { confirmRead?.(structuredClone(portal)); });
+    const dialog = await screen.findByRole("dialog", { name: title });
+    expect(api.downloadPdf).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: downloadLabel }));
+    await waitFor(() => expect(api.downloadPdf).toHaveBeenCalledExactlyOnceWith(pdf, expect.stringMatching(/RCPT-NEW.*\.pdf$/)));
+    expect(api.document).toHaveBeenCalledExactlyOnceWith("first-token", "secret-session", "entry");
+    expect(api.html).toHaveBeenCalledExactlyOnceWith(frozen, language, true);
+    expect(api.generatePdf).toHaveBeenCalledWith(expect.objectContaining({ htmlContent: expect.stringContaining("Combined canonical intake and receipt"), download: false }));
+  });
+  it("does not download a different receipt returned after the intake was signed", async () => {
+    pendingIntake();
+    const signed = intakeResult();
+    api.sign.mockImplementation(async () => { freezeIntake(signed); return signed; });
+    api.document.mockResolvedValue({ entry: { id: "entry" }, receipt: { id: "different-receipt", receipt_number: signed.receipt_number }, revision: signed.revision });
+    renderPortal();
+    await unlock();
+    enterIntakeIdentity();
+    fireEvent.click(screen.getByRole("button", { name: "Draw signature" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Submit and save signature" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Signature saved and receipt issued" }));
+    const download = dialog.getByRole("button", { name: "Download vehicle intake form and receipt" });
+    fireEvent.click(download);
+    await waitFor(() => expect(download).toBeEnabled());
+    expect(api.document).toHaveBeenCalledExactlyOnceWith("first-token", "secret-session", "entry");
+    expect(api.html).not.toHaveBeenCalled();
+    expect(api.generatePdf).not.toHaveBeenCalled();
+    expect(api.downloadPdf).not.toHaveBeenCalled();
+  });
   it("retains an unsaved signature if readback did not confirm persistence", async () => {
     pendingIntake(); api.sign.mockResolvedValue(intakeResult());
     renderPortal(); await unlock(); enterIntakeIdentity(); fireEvent.click(screen.getByRole("button", { name: "Draw signature" })); fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "Submit and save signature" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("could not be completed");
     expect(screen.getByTestId("signature-value")).toHaveTextContent("data:image/png;base64,AA==");
     expect(screen.queryByRole("button", { name: /Receipt with intake form/ })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.document).not.toHaveBeenCalled();
   });
   it.each(["", "   "])("requires an actual deliverer ID even with a name, drawn ink and consent (%j)", async idNumber => {
     pendingIntake(); renderPortal(); await unlock();
@@ -256,8 +379,8 @@ describe("protected vehicle portal UI", () => {
   });
   it("requires the deliverer's name instead of silently using the vehicle owner", async () => {
     pendingIntake(); renderPortal(); await unlock();
-    expect(screen.getByLabelText("Vehicle deliverer's full name")).toHaveValue("");
-    expect(screen.getByLabelText("Vehicle deliverer's ID number")).toHaveValue("");
+    expect(intakeIdentityField("name")).toHaveValue("");
+    expect(intakeIdentityField("id")).toHaveValue("");
     enterIntakeIdentity("   ", "00123AB"); fireEvent.click(screen.getByRole("button", { name: "Draw signature" })); fireEvent.click(screen.getByRole("checkbox"));
     const submit = screen.getByRole("button", { name: "Submit and save signature" });
     expect(submit).toBeDisabled(); fireEvent.submit(submit.closest("form")!);
@@ -266,8 +389,8 @@ describe("protected vehicle portal UI", () => {
   it("prefills only the recorded actual deliverer and keeps identity numbers as text", async () => {
     pendingIntake(); portal.entries[0].delivered_by = { full_name: "Canonical Carrier", id_number: "000C99" };
     renderPortal(); await unlock();
-    expect(screen.getByLabelText("Vehicle deliverer's full name")).toHaveValue("Canonical Carrier");
-    const identity = screen.getByLabelText("Vehicle deliverer's ID number");
+    expect(intakeIdentityField("name")).toHaveValue("Canonical Carrier");
+    const identity = intakeIdentityField("id");
     expect(identity).toHaveValue("000C99"); expect(identity).toHaveProperty("type", "text"); expect(identity).toHaveAttribute("dir", "ltr");
     expect(screen.getByRole("button", { name: "Submit and save signature" })).toBeDisabled();
     expect(api.sign).not.toHaveBeenCalled();
@@ -280,6 +403,7 @@ describe("protected vehicle portal UI", () => {
     await screen.findByText("Signer: Actual Carrier");
     expect(screen.getByText("00123AB")).toBeVisible(); expect(screen.getByText("Private Customer")).toBeVisible();
     expect(api.sign).toHaveBeenCalledExactlyOnceWith("first-token", "secret-session", expect.objectContaining({ id: "entry", revision: 3 }), "Actual Carrier", "00123AB", ink, true);
+    await dismissIntakeSuccess();
     expect(screen.getByRole("button", { name: /Receipt with intake form/ })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Submit and save signature" })).toBeNull();
   });
@@ -302,15 +426,16 @@ describe("protected vehicle portal UI", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("could not be completed");
     expect(screen.getByTestId("signature-value")).toHaveTextContent(ink); expect(screen.getByRole("checkbox")).toBeChecked();
     expect(screen.queryByText("Signed and saved")).toBeNull(); expect(screen.queryByRole("button", { name: /Receipt with intake form/ })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
-  it.each(["name", "id"])("invalidates the intake ink and consent when the %s changes", async field => {
+  it.each(["name", "id"] as const)("invalidates the intake ink and consent when the %s changes", async field => {
     pendingIntake(); renderPortal(); await unlock(); enterIntakeIdentity();
     fireEvent.click(screen.getByRole("button", { name: "Draw signature" })); fireEvent.click(screen.getByRole("checkbox"));
     expect(screen.getByRole("button", { name: "Submit and save signature" })).toBeEnabled();
-    fireEvent.change(screen.getByLabelText(field === "name" ? "Vehicle deliverer's full name" : "Vehicle deliverer's ID number"), { target: { value: field === "name" ? "Different Carrier" : "000DIFFERENT" } });
+    fireEvent.change(intakeIdentityField(field), { target: { value: field === "name" ? "Different Carrier" : "000DIFFERENT" } });
     expect(screen.getByTestId("signature-value")).toHaveTextContent(""); expect(screen.getByRole("checkbox")).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Submit and save signature" })).toBeDisabled();
-    expect(screen.getByLabelText(field === "name" ? "Vehicle deliverer's ID number" : "Vehicle deliverer's full name")).toHaveValue(field === "name" ? "00123AB" : "Actual Deliverer");
+    expect(intakeIdentityField(field === "name" ? "id" : "name")).toHaveValue(field === "name" ? "00123AB" : "Actual Deliverer");
     expect(api.sign).not.toHaveBeenCalled();
   });
   it.each(["lock", "different link"])("clears the unsaved intake identity and ink after %s", async action => {
@@ -320,19 +445,25 @@ describe("protected vehicle portal UI", () => {
     fireEvent.click(screen.getByRole("button", { name: action === "lock" ? "Lock portal" : "Change vehicle" }));
     expect(screen.queryByDisplayValue("CLIENT-DRAFT-001")).toBeNull(); expect(screen.queryByTestId("signature-value")).toBeNull();
     await unlock();
-    expect(screen.getByLabelText("Vehicle deliverer's full name")).toHaveValue(""); expect(screen.getByLabelText("Vehicle deliverer's ID number")).toHaveValue("");
+    expect(intakeIdentityField("name")).toHaveValue(""); expect(intakeIdentityField("id")).toHaveValue("");
     expect(screen.getByTestId("signature-value")).toHaveTextContent(""); expect(screen.getByRole("checkbox")).not.toBeChecked();
     expect(JSON.stringify(stored.mock.calls)).not.toContain("CLIENT-DRAFT-001"); expect(api.sign).not.toHaveBeenCalled();
   });
   it.each(["ar", "en"])("labels the required deliverer fields and safe identity error in %s", async language => {
     api.language = language; pendingIntake(); api.sign.mockRejectedValue(new VehiclePortalError("identity"));
     renderPortal(); await unlock(); enterIntakeIdentity();
-    expect(screen.getByLabelText(language === "ar" ? "اسم مُسلّم المركبة الكامل" : "Vehicle deliverer's full name")).toBeRequired();
-    expect(screen.getByLabelText(language === "ar" ? "رقم بطاقة مُسلّم المركبة" : "Vehicle deliverer's ID number")).toBeRequired();
+    for (const fieldName of ["name", "id"] as const) {
+      const field = intakeIdentityField(fieldName);
+      expect(field).toBeRequired();
+      const label = field.labels?.[0];
+      expect(label).toBeDefined();
+      expect(within(label!).getByText("*")).toBeVisible();
+    }
     fireEvent.click(screen.getByRole("button", { name: "Draw signature" })); fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: language === "ar" ? "إرسال التوقيع وحفظه" : "Submit and save signature" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(language === "ar" ? "أدخل اسم مُسلّم المركبة ورقم بطاقته بشكل صحيح" : "Enter the vehicle deliverer's name and ID number correctly");
     expect(screen.queryByText(language === "ar" ? "موقّع ومحفوظ" : "Signed and saved")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("revalidates manager pause on focus and wipes all private content", async () => {
     renderPortal(); await unlock(); api.read.mockRejectedValueOnce(new VehiclePortalError("disabled"));

@@ -15,6 +15,13 @@ function requestError(value: unknown): RequestError {
   return value && typeof value === "object" ? value as RequestError : {};
 }
 
+export function isQueryDatabaseTimeout(error: unknown): boolean {
+  const failure = requestError(error);
+  return [failure, requestError(failure.cause), requestError(failure.context)].some(({ code, message }) =>
+    code === "PGRST003" || /statement timeout|(?:pool|connection) acquisition timeout/i.test(String(message || "")),
+  );
+}
+
 // A statement canceled at the database deadline or a full connection pool
 // should not generate two more expensive requests. Manual retries are still
 // available, and transient network failures keep the normal retry policy.

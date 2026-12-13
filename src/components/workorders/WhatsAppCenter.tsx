@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -21,6 +21,8 @@ import {
   buildCustomGreeting,
   sendWhatsAppAndLog,
 } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft, withWhatsAppWindow } from "@/lib/messaging/whatsappDraft";
+import { useWhatsAppMode } from "@/lib/messaging/whatsappMode";
 import {
   getWaLogsForOrder,
   subscribeWaLogs,
@@ -92,6 +94,7 @@ const ALL_TEMPLATES = [...TEMPLATES, ...LINK_TEMPLATES];
 
 export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab = "templates" }: Props) {
   const { isEnabled } = useFeatures();
+  const mode = useWhatsAppMode();
   const { preferences } = useSystemPreferences();
   const { i18n: translation } = useTranslation(); const en = translation.language.startsWith("en");
   const portal = useWorkOrderPortalToken(order?.cloudId || "");
@@ -99,6 +102,15 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
   const [activeTpl, setActiveTpl] = useState<TemplateKey>("parts_request");
   const [draft, setDraft] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("");
+  const [openingChat, setOpeningChat] = useState(false);
+  const pendingChat = useRef(false);
+  const currentDraft = useRef("");
+  const reviewKey = JSON.stringify([open, order?.cloudId, order?.id, activeTpl, recipientPhone, draft, mode]);
+  currentDraft.current = reviewKey;
+  useEffect(() => {
+    currentDraft.current = reviewKey;
+    return () => { currentDraft.current = ""; };
+  }, [reviewKey]);
   const [logs, setLogs] = useState<WaMessageLog[]>([]);
 
   // Suppliers tab
@@ -162,6 +174,7 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
   }
 
   async function handleSendTemplate() {
+    if (pendingChat.current) return;
     if (!whatsappEnabled) {
       toast.error("واتساب غير مفعل لهذه الورشة");
       return;
@@ -175,26 +188,29 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
       return;
     }
     const tpl = ALL_TEMPLATES.find((t) => t.key === activeTpl);
+    pendingChat.current = true;
+    setOpeningChat(true);
     try {
-      if (isPortalTemplate) {
-        const result = await portal.refetch(); const info = result.data;
-        if (result.error || !info?.token || info.enabled === false || (info.expires_at && !(Date.parse(info.expires_at) > Date.now()))
-          || !draft.includes(buildCustomerPortalUrl(info.token))) {
-          toast.error(en ? "Prepare and review the active customer portal link before sending" : "جهّز رابط بوابة العميل المتاح وراجعه قبل الإرسال");
-          return;
+      const result = await withWhatsAppWindow(mode, async intent => {
+        intent.isCurrent = () => currentDraft.current === reviewKey;
+        if (isPortalTemplate) {
+          const result = await portal.refetch(); const info = result.data;
+          if (result.error || !info?.token || info.enabled === false || (info.expires_at && !(Date.parse(info.expires_at) > Date.now()))
+            || !draft.includes(buildCustomerPortalUrl(info.token))) {
+            throw new Error(en ? "Prepare and review the active customer portal link before sending" : "جهّز رابط بوابة العميل المتاح وراجعه قبل الإرسال");
+          }
         }
-      }
-      await sendWhatsAppAndLog({
-        message: draft,
-        phone: normalizedRecipientPhone,
-        workOrderId: order!.id,
-        kind: tpl?.kind || "custom",
-        recipientName: order!.customer,
-        recipientType: "customer",
+        return sendWhatsAppAndLog({
+          intent, message: draft, phone: normalizedRecipientPhone, workOrderId: order!.id,
+          kind: tpl?.kind || "custom", recipientName: order!.customer, recipientType: "customer",
+        });
       });
-      toast.success("تم إرسال الرسالة وتسجيلها");
+      if (!isWhatsAppDraft(result)) toast.success(en ? "Message sent and logged" : "تم إرسال الرسالة وتسجيلها");
     } catch (error: any) {
-      toast.error(error?.message || "فشل إرسال الرسالة");
+      toast.error(error?.message || (en ? "Failed to send the message" : "فشل إرسال الرسالة"));
+    } finally {
+      pendingChat.current = false;
+      setOpeningChat(false);
     }
   }
 
@@ -223,13 +239,14 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
     const partsList = partsForSupplier.map((p) => ({ name: p.name, quantity: p.quantity, notes: p.notes }));
 
     try {
-      await Promise.all(targets.map(async (sup) => {
-      const msg = buildSupplierPartsRequest({
-        supplierName: sup.name,
-        parts: partsList,
-        workOrder: order!,
-      });
-        await sendWhatsAppAndLog({
+      const results = await Promise.allSettled(targets.map(async (sup) => {
+        const msg = buildSupplierPartsRequest({
+          supplierName: sup.name,
+          parts: partsList,
+          workOrder: order!,
+        });
+        return sendWhatsAppAndLog({
+          expectedMode: mode,
           message: msg,
           phone: sup.phone,
           workOrderId: order!.id,
@@ -238,7 +255,12 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
           recipientType: "supplier",
         });
       }));
-      toast.success(`تم إرسال ${targets.length} رسالة وتسجيلها`);
+      const sent = results.filter(result => result.status === "fulfilled" && !isWhatsAppDraft(result.value)
+        && ["sent", "delivered", "read"].includes(result.value.status || "")).length;
+      const failed = results.filter(result => result.status === "rejected");
+      if (sent) toast.success(en ? `Sent and logged ${sent} supplier messages` : `تم إرسال ${sent} رسالة وتسجيلها`);
+      if (failed.length) toast.error(en ? `Could not process ${failed.length} supplier messages` : `تعذّرت معالجة ${failed.length} من رسائل الموردين`,
+        { description: failed[0].reason?.message });
     } catch (error: any) {
       toast.error(error?.message || "تعذر إرسال رسائل الموردين");
     }
@@ -250,7 +272,8 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
       return;
     }
     try {
-      await sendWhatsAppAndLog({
+      const result = await sendWhatsAppAndLog({
+        expectedMode: mode,
         message: log.fullText,
         phone: log.recipientPhone,
         workOrderId: order!.id,
@@ -258,7 +281,7 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
         recipientName: log.recipientName,
         recipientType: log.recipientType === "insurance" ? "other" : log.recipientType,
       });
-      toast.success(`تمت إعادة الإرسال إلى ${log.recipientName}`);
+      if (!isWhatsAppDraft(result)) toast.success(en ? `Resent to ${log.recipientName}` : `تمت إعادة الإرسال إلى ${log.recipientName}`);
     } catch (error: any) {
       toast.error(error?.message || "تعذرت إعادة الإرسال");
     }
@@ -275,6 +298,12 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
           </DialogTitle>
         </DialogHeader>
 
+        {whatsappEnabled && mode === "manual" && (
+          <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm">
+            {en ? "Review the prepared message and press Send in WhatsApp to confirm."
+              : "تفتح الرسالة جاهزة في واتساب. راجعها واضغط «إرسال» هناك للتأكيد."}
+          </p>
+        )}
         {!whatsappEnabled && (
           <div className="rounded-lg border border-warning/35 bg-warning/10 p-3 text-xs text-warning flex items-start gap-2">
             <AlertTriangle size={15} className="mt-0.5 shrink-0" />
@@ -406,10 +435,11 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
 
             <Button
               onClick={handleSendTemplate}
-              disabled={!whatsappEnabled || !normalizedRecipientPhone || !draft.trim() || (isPortalTemplate && !portal.data?.token)}
+              disabled={openingChat || !whatsappEnabled || !normalizedRecipientPhone || !draft.trim() || (isPortalTemplate && !portal.data?.token)}
               className="w-full gap-2 gradient-gold text-primary-foreground disabled:opacity-50"
             >
-              <Send size={14} /> إرسال عبر Edge Function وتسجيل الرسالة
+              <Send size={14} /> {mode === "manual" ? (en ? "Open in WhatsApp" : "فتح الرسالة في واتساب")
+                : (en ? "Send and log message" : "إرسال عبر Edge Function وتسجيل الرسالة")}
             </Button>
           </TabsContent>
 
@@ -485,15 +515,16 @@ export default function WhatsAppCenter({ order, open, onOpenChange, defaultTab =
 
             <Button
               onClick={handleSendToSuppliers}
-              disabled={selectedSuppliers.size === 0 || partsForSupplier.length === 0}
+              disabled={!whatsappEnabled || selectedSuppliers.size === 0 || partsForSupplier.length === 0}
               className="w-full gap-2 gradient-gold text-primary-foreground disabled:opacity-50"
             >
               <Send size={14} />
-              فتح {selectedSuppliers.size || 0} نافذة واتساب
+              {mode === "manual" ? (en ? "Prepare supplier messages" : "تجهيز رسائل الموردين")
+                : (en ? "Send to suppliers" : "إرسال للموردين")} ({selectedSuppliers.size})
             </Button>
-            <p className="text-[10px] text-muted-foreground text-center">
-              💡 تأكد أن المتصفح يسمح بالنوافذ المنبثقة لهذا الموقع.
-            </p>
+            {mode === "manual" && <p className="text-xs text-muted-foreground text-center">
+              {en ? "Confirm each supplier’s message separately in WhatsApp." : "أكّد إرسال كل رسالة للمورد في واتساب على حدة."}
+            </p>}
           </TabsContent>
 
           {/* ===== History ===== */}

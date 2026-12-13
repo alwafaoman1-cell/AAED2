@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
+import { isQueryDatabaseTimeout, shouldRetryQuery } from "@/lib/queryRetry";
 
 export const APPROVAL_IDLE_ALERT_PARAM = "approval-idle";
 export const APPROVAL_IDLE_SUPERVISOR_PATH = `/supervisor?alert=${APPROVAL_IDLE_ALERT_PARAM}`;
@@ -31,7 +32,7 @@ export function useApprovalIdleVehicles({
     },
     enabled: enabled && canView,
     staleTime: refreshMs,
-    refetchInterval: pause ? false : refreshMs,
-    retry: 1,
+    refetchInterval: (query) => pause ? false : isQueryDatabaseTimeout(query.state.error) ? 300_000 : refreshMs,
+    retry: (failureCount, error) => failureCount === 0 && shouldRetryQuery(failureCount, error),
   });
 }

@@ -30,6 +30,7 @@ import { canEdit, canManageFinance, canViewAuditLog } from "@/lib/permissions";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 import PlateInput from "@/components/vehicles/PlateInput";
 import { formatDateLatin } from "@/lib/numberUtils";
 import { queryKeys } from "@/lib/queryKeys";
@@ -329,7 +330,8 @@ export default function VehicleDetail() {
       `إجمالي الإنفاق: ${(vehicle.totalSpent || totalRepairCost).toLocaleString()} ر.ع\n` +
       `آخر زيارة: ${vehicle.lastVisit}`;
     try {
-      await sendWhatsAppMessage({ message: text, phone: vehicle.ownerPhone, vehicleId: vehicle.id, recipientName: vehicle.owner });
+      const result = await sendWhatsAppMessage({ message: text, phone: vehicle.ownerPhone, vehicleId: vehicle.id, recipientName: vehicle.owner });
+      if (isWhatsAppDraft(result)) return;
       toast.success("تم إرسال بطاقة السيارة عبر واتساب");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر إرسال الرسالة");

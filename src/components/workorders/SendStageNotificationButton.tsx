@@ -4,6 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Send, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { dispatchSavedNotification } from "@/lib/messaging/customerNotification";
+import { isWhatsAppDraft, whatsAppText } from "@/lib/messaging/whatsappDraft";
+import { useWhatsAppMode } from "@/lib/messaging/whatsappMode";
 
 interface StageAction {
   key: string;
@@ -49,6 +52,7 @@ interface Props {
 
 export default function SendStageNotificationButton({ jobOrderId, status, tenantId, className }: Props) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const mode = useWhatsAppMode();
   const actions = (status && STATUS_ACTIONS[status]) || [];
 
   async function sendStage(eventType: string) {
@@ -76,18 +80,8 @@ export default function SendStageNotificationButton({ jobOrderId, status, tenant
         return;
       }
 
-      const { data: sendData, error: sendErr } = await supabase.functions.invoke("send-customer-notification", {
-        body: { notification_id: notifId },
-      });
-      if (sendErr) throw sendErr;
-      if ((sendData as any)?.wa_url) {
-        window.open((sendData as any).wa_url, "_blank");
-        toast.success("تم فتح واتساب — راجع الرسالة قبل الإرسال");
-      } else if ((sendData as any)?.ok) {
-        toast.success("تم الإرسال ✅");
-      } else {
-        toast.error((sendData as any)?.error || "فشل الإرسال");
-      }
+      const result = await dispatchSavedNotification(notifId, tid, mode);
+      if (!isWhatsAppDraft(result)) toast.success(whatsAppText("تم إرسال الإشعار", "Notification sent"));
     } catch (e: any) {
       toast.error(e.message || "خطأ");
     } finally {

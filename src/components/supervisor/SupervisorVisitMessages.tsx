@@ -9,11 +9,15 @@ import { buildVehicleVisitMessageDraft, listVehicleVisitMessageLogs, loadVehicle
   type VehicleVisitMessageSelection } from "@/lib/messaging/vehicleVisitMessages";
 import { SupervisorClaimApproval } from "./SupervisorClaimApproval";
 import "@/lib/i18n/vehicleVisitMessages";
+import { useWhatsAppMode } from "@/lib/messaging/whatsappMode";
+import { withWhatsAppWindow } from "@/lib/messaging/whatsappDraft";
 
 export function SupervisorVisitMessages({ entryId, claimId,initialDraft,initialKind }: VehicleVisitMessageSelection&{initialDraft?:VehicleVisitMessageDraft|null;initialKind?:VehicleVisitMessageKind}) {
   const { profile } = useAuth();
   const { t, i18n } = useTranslation();
   const qc = useQueryClient();
+  const mode = useWhatsAppMode();
+  const manual = mode === "manual";
   const tr = (key: string) => t(`vehicleVisitMessages.${key}`);
   const language = i18n.language.startsWith("en") ? "en" : "ar";
   const [kind, setKind] = useState<VehicleVisitMessageKind>(initialDraft?.kind||initialKind||"approval");
@@ -23,7 +27,7 @@ export function SupervisorVisitMessages({ entryId, claimId,initialDraft,initialK
   const [feedback, setFeedback] = useState<{ error: boolean; cause?: unknown; key?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const scope = JSON.stringify([profile?.tenant_id, profile?.user_id, profile?.role, entryId, claimId]);
+  const scope = JSON.stringify([profile?.tenant_id, profile?.user_id, profile?.role, entryId, claimId, language, mode]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
   useEffect(() => () => { currentScope.current = ""; }, []);
@@ -50,8 +54,10 @@ export function SupervisorVisitMessages({ entryId, claimId,initialDraft,initialK
   const legacyBlocked = kind === "approval" && context?.legacyApprovalState !== undefined && context.legacyApprovalState !== "none";
   function errorText(error: unknown) {
     const code = String((error as { code?: string })?.code || "");
+    if (code === "WHATSAPP_DISABLED") return tr("waDisabled");
+    if (code.startsWith("WHATSAPP_MODE_")) return tr("waSettingsError");
     if (code.startsWith("VISIT_MESSAGE_")) return tr(`errors.${code.slice(14)}`);
-    return `${tr("provider")} ${error instanceof Error ? error.message : ""}`.trim();
+    return manual ? tr("draftFailed") : `${tr("provider")} ${error instanceof Error ? error.message : ""}`.trim();
   }
   async function prepare() {
     if (busyRef.current || !profile?.tenant_id) return;
@@ -67,8 +73,12 @@ export function SupervisorVisitMessages({ entryId, claimId,initialDraft,initialK
     if (busyRef.current || !draft || reviewed !== reviewIdentity || !body.trim() || legacyBlocked || eventRecorded) return;
     busyRef.current = true; setBusy(true); setFeedback(null);
     try {
-      await sendVehicleVisitMessage(draft, body, () => currentScope.current === scope);
-      if (currentScope.current === scope) { setReviewed(""); setFeedback({ error: false, key: "sent" }); }
+      const result = await withWhatsAppWindow(mode, intent => {
+        intent.inlineFeedback = true;
+        intent.userId = profile?.user_id;
+        return sendVehicleVisitMessage(draft, body, () => currentScope.current === scope, intent);
+      });
+      if (currentScope.current === scope) { setReviewed(""); setFeedback({ error: false, key: result?.status === "draft_opened" ? "draftOpened" : result?.status === "draft_ready" ? "draftReady" : "sent" }); }
     } catch (error) {
       if (currentScope.current === scope) { setReviewed(""); setFeedback({ error: true, cause: error }); }
     } finally {
@@ -79,7 +89,7 @@ export function SupervisorVisitMessages({ entryId, claimId,initialDraft,initialK
   if (!profile?.tenant_id || (!entryId && !claimId)) return <p role="alert">{tr("errors.IDENTITY")}</p>;
   return <section className="space-y-4" dir={language === "en" ? "ltr" : "rtl"} aria-label={tr("title")}>
     <h2 className="text-lg font-semibold">{tr("title")}</h2>
-    <p className="text-sm text-muted-foreground">{tr("manual")}</p>
+    <p className="text-sm text-muted-foreground">{tr(manual ? "manualHint" : "manual")}</p>
     {query.isPending && <p role="status">{tr("loading")}</p>}
     {query.isError && <p role="alert" className="text-destructive">{errorText(query.error)}</p>}
     <Button type="button" variant="outline" className="min-h-11" disabled={busy || query.isFetching} onClick={() => {
@@ -117,7 +127,7 @@ export function SupervisorVisitMessages({ entryId, claimId,initialDraft,initialK
           onChange={event => { setEdited({ identity, body: event.target.value }); setReviewed(""); }} /></label>
         <label className="flex min-h-11 items-center gap-3"><input type="checkbox" className="h-5 w-5" checked={reviewed === reviewIdentity}
           disabled={busy} onChange={event => setReviewed(event.target.checked ? reviewIdentity : "")} /><span>{tr("reviewed")}</span></label>
-        <Button type="button" className="min-h-11 w-full sm:w-auto" disabled={busy || query.isFetching || reviewed !== reviewIdentity || !body.trim() || legacyBlocked || eventRecorded || logs.isError || logs.isPending} onClick={() => void send()}>{tr(busy ? "sending" : "send")}</Button>
+        <Button type="button" className="min-h-11 w-full sm:w-auto" disabled={busy || query.isFetching || reviewed !== reviewIdentity || !body.trim() || legacyBlocked || eventRecorded || logs.isError || logs.isPending} onClick={() => void send()}>{tr(manual ? busy ? "opening" : "openChat" : busy ? "sending" : "send")}</Button>
       </div>}
     </>}
     {feedback && <p role={feedback.error ? "alert" : "status"} className={feedback.error ? "text-destructive" : "text-success"}>{feedback.error ? errorText(feedback.cause) : tr(feedback.key!)}</p>}

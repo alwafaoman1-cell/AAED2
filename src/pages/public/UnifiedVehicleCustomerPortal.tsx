@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { CarFront, CheckCircle2, CircleHelp, ClipboardCheck, FileText, Images, KeyRound, Loader2, LockKeyhole, LogOut, Power, PowerOff, ShieldCheck, Wrench } from "lucide-react";
+import { CarFront, CheckCircle2, CircleHelp, ClipboardCheck, Download, FileText, Images, KeyRound, Loader2, LockKeyhole, LogOut, Power, PowerOff, ShieldCheck, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import ElectronicSignaturePad from "@/components/ElectronicSignaturePad";
 import PdfPreviewDialog from "@/components/PdfPreviewDialog";
 import VehiclePortalOrderTracking from "@/components/vehicle-entry/VehiclePortalOrderTracking";
+import VehiclePortalDamageDetails from "@/components/vehicle-entry/VehiclePortalDamageDetails";
+import VehiclePortalPhotoCarousel from "@/components/vehicle-entry/VehiclePortalPhotoCarousel";
+import PortalDeliveryPanel from "@/components/vehicle-entry/PortalDeliveryPanel";
 import { buildIntakeReceiptHtml } from "@/lib/vehicleIntakeReceipt";
+import { confirmedWorkshopArrival } from "@/lib/vehicleEntryArrival";
+import { downloadPdfBlob } from "@/lib/pdfFileDownload";
+import { detectOrientation } from "@/lib/pdfLayoutSettings";
+import { visitRecordedValue } from "@/lib/vehicleVisitPresentation";
 import { extractPlateDigits, extractPlateLetters, formatPlate } from "@/lib/plateUtils";
 import { inspectionReleaseDisplayValue } from "@/lib/inspectionReleaseOptions";
 import { normalizeIntakeSignerIdentity } from "@/lib/intakeSignerIdentity";
@@ -17,6 +25,14 @@ import { readVehiclePortal, readVehiclePortalDocument, readVehiclePortalMedia, s
 
 type Translate = (ar: string, en: string) => string;
 type Access = { session: string; expiresAt: string | null; data: VehiclePortalData };
+
+function matchesSignedIntake(row: VehiclePortalEntry, signed: VehiclePortalIntakeSignature) {
+  return row.id === signed.entry_id && row.revision === signed.revision && row.signed
+    && !row.legacy_signature && row.has_frozen_document === true
+    && row.signature_id === signed.signature_id && row.receipt_id === signed.receipt_id && row.receipt_number === signed.receipt_number
+    && row.signer_name === signed.signer_name && row.signer_id_number === signed.signer_id_number
+    && row.delivered_by?.full_name === signed.signer_name && row.delivered_by?.id_number === signed.signer_id_number;
+}
 
 function intakeConsentLabel(text: Translate, isReview: boolean) {
   return text(
@@ -89,8 +105,8 @@ function SignatureForm({ text, name: initialName, idNumber: initialIdNumber, req
     if (await onSubmit(name, signature, consent, requireIdentity ? identity.idNumber : undefined)) { setSignature(""); setConsent(false); }
   }}>
     {requireIdentity && <p className="text-sm text-muted-foreground">{text("أدخل بيانات الشخص الذي سلّم المركبة فعليًا. ستُحفظ مع توقيعه وتظهر في نموذج الاستلام والوصل.", "Enter the details of the person who actually delivered the vehicle. They will be saved with the signature and shown on the intake form and receipt.")}</p>}
-    <label className="block space-y-1"><span>{requireIdentity ? text("اسم مُسلّم المركبة الكامل", "Vehicle deliverer's full name") : text("اسم الموقّع الكامل", "Signer's full name")}</span><Input autoComplete="name" value={name} onChange={(event) => { setName(event.target.value); clearIdentityConsent(); }} maxLength={requireIdentity ? 160 : 150} required disabled={disabled} /></label>
-    {requireIdentity && <label className="block space-y-1"><span>{text("رقم بطاقة مُسلّم المركبة", "Vehicle deliverer's ID number")}</span><Input dir="ltr" autoComplete="off" spellCheck={false} value={idNumber} onChange={(event) => { setIdNumber(event.target.value); clearIdentityConsent(); }} maxLength={80} required disabled={disabled} /></label>}
+    <label className="block space-y-1"><span>{requireIdentity ? text("اسم مُسلّم المركبة الكامل", "Vehicle deliverer's full name") : text("اسم الموقّع الكامل", "Signer's full name")}{requireIdentity && <span aria-hidden="true" className="ms-1 font-semibold text-destructive">*</span>}</span><Input autoComplete="name" value={name} onChange={(event) => { setName(event.target.value); clearIdentityConsent(); }} maxLength={requireIdentity ? 160 : 150} required disabled={disabled} /></label>
+    {requireIdentity && <label className="block space-y-1"><span>{text("رقم بطاقة مُسلّم المركبة", "Vehicle deliverer's ID number")}<span aria-hidden="true" className="ms-1 font-semibold text-destructive">*</span></span><Input dir="ltr" autoComplete="off" spellCheck={false} value={idNumber} onChange={(event) => { setIdNumber(event.target.value); clearIdentityConsent(); }} maxLength={80} required disabled={disabled} /></label>}
     <ElectronicSignaturePad value={signature} onChange={setSignature} disabled={disabled} compactOutput={false} title={text("التوقيع الإلكتروني", "Electronic signature")} description={text("وقّع داخل المربع باستخدام الإصبع أو الفأرة.", "Sign inside the box with your finger or mouse.")} clearLabel={text("مسح التوقيع", "Clear signature")} savedLabel={text("التوقيع جاهز للإرسال. لم يُحفظ بعد.", "Your signature is ready to submit. It has not been saved yet.")} emptyLabel={text("التوقيع مطلوب.", "A signature is required.")} />
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} disabled={disabled} required className="mt-1 h-4 w-4" /><span>{consentLabel}</span></label>
     <Button type="submit" disabled={disabled || !name.trim() || !validIdentity || !signature || !consent} className="gap-2">{disabled ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}{submitLabel}</Button>
@@ -99,11 +115,13 @@ function SignatureForm({ text, name: initialName, idNumber: initialIdNumber, req
 
 export default function UnifiedVehicleCustomerPortal() {
   const { token = "" } = useParams<{ token: string }>();
+  const { hash } = useLocation();
+  const deliveryTarget = hash.startsWith("#delivery=") ? hash.slice("#delivery=".length) : null;
   // A changed URL remounts all in-memory access, forms, signatures and document previews.
-  return <VehiclePortalSession key={token} token={token} />;
+  return <VehiclePortalSession key={token + hash} token={token} deliveryTarget={deliveryTarget} />;
 }
 
-function VehiclePortalSession({ token }: { token: string }) {
+function VehiclePortalSession({ token, deliveryTarget }: { token: string; deliveryTarget: string | null }) {
   const { i18n } = useTranslation();
   const en = !!i18n.language?.startsWith("en");
   const text: Translate = (ar, english) => en ? english : ar;
@@ -115,6 +133,7 @@ function VehiclePortalSession({ token }: { token: string }) {
   const [error, setError] = useState<VehiclePortalError["code"] | null>(null);
   const [tab, setTab] = useState<"intake" | "order" | "delivery">("intake");
   const [document, setDocument] = useState<{ html: string; number: string } | null>(null);
+  const [confirmedSignature, setConfirmedSignature] = useState<VehiclePortalIntakeSignature | null>(null);
   const [photos, setPhotos] = useState<Record<string, VehiclePortalMedia[]>>({});
   const session = access?.session;
   const expiresAt = access?.expiresAt;
@@ -122,11 +141,12 @@ function VehiclePortalSession({ token }: { token: string }) {
   const current = useRef(access);
   const working = useRef(false);
   const mounted = useRef(true);
+  const intakeTab = useRef<HTMLButtonElement>(null);
   const lock = useCallback(() => {
     generation.current += 1;
     current.current = null;
     working.current = false;
-    setAccess(null); setDocument(null); setPhotos({}); setDigits(""); setLetters(""); setTab("intake"); setBusy(false);
+    setAccess(null); setDocument(null); setConfirmedSignature(null); setPhotos({}); setDigits(""); setLetters(""); setTab("intake"); setBusy(false);
   }, []);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current += 1; }; }, []);
 
@@ -179,6 +199,7 @@ function VehiclePortalSession({ token }: { token: string }) {
       if (!mounted.current || generation.current !== requestGeneration) return;
       const next = { session: unlocked.session, expiresAt: unlocked.expires_at, data };
       current.current = next; setAccess(next); setDigits(""); setLetters("");
+      if (deliveryTarget !== null && data.delivery?.enabled) setTab("delivery");
     } catch (cause) { if (mounted.current && generation.current === requestGeneration) fail(cause); }
     finally { if (mounted.current && generation.current === requestGeneration) { working.current = false; setBusy(false); } }
   }
@@ -212,18 +233,18 @@ function VehiclePortalSession({ token }: { token: string }) {
     finally { if (mounted.current && generation.current === requestGeneration) { working.current = false; setBusy(false); } }
   }
 
-  function signIntake(entry: VehiclePortalEntry, name: string, idNumber: string, signature: string, consent: boolean) {
+  async function signIntake(entry: VehiclePortalEntry, name: string, idNumber: string, signature: string, consent: boolean) {
     let result: VehiclePortalIntakeSignature | undefined;
-    return authenticated(async (session) => {
+    const operation = authenticated(async (session) => {
       result = await signVehiclePortalEntry(token, session, entry, name, idNumber, signature, consent);
     }, (saved) => {
       const signed = result;
-      return !!signed && saved.entries.some((row) => row.id === signed.entry_id && row.revision === signed.revision
-        && row.signed && !row.legacy_signature && row.has_frozen_document === true
-        && row.signature_id === signed.signature_id && row.receipt_id === signed.receipt_id && row.receipt_number === signed.receipt_number
-        && row.signer_name === signed.signer_name && row.signer_id_number === signed.signer_id_number
-        && row.delivered_by?.full_name === signed.signer_name && row.delivered_by?.id_number === signed.signer_id_number);
+      return !!signed && saved.entries.some((row) => matchesSignedIntake(row, signed));
     });
+    const requestGeneration = generation.current;
+    const ok = await operation;
+    if (ok && result && mounted.current && generation.current === requestGeneration) setConfirmedSignature(result);
+    return ok;
   }
 
   async function showPhotos(entry: VehiclePortalEntry) {
@@ -246,6 +267,27 @@ function VehiclePortalSession({ token }: { token: string }) {
     if (ok && mounted.current && generation.current === requestGeneration) setDocument({ html, number: entry.receipt_number || entry.entry_number });
   }
 
+  async function downloadIntake(signed: VehiclePortalIntakeSignature) {
+    const fileName = `vehicle-intake-${signed.receipt_number}`.replace(/[^A-Za-z0-9._\u0600-\u06FF-]/g, "_");
+    let pdf: Blob | undefined;
+    const operation = authenticated(async (activeSession) => {
+      const source = await readVehiclePortalDocument(token, activeSession, signed.entry_id);
+      if (source.entry.id !== signed.entry_id || source.revision !== signed.revision
+        || source.receipt.id !== signed.receipt_id || source.receipt.receipt_number !== signed.receipt_number) {
+        throw new VehiclePortalError("failed");
+      }
+      const [html, { generatePdfFromHtml }] = await Promise.all([buildIntakeReceiptHtml(source, en ? "en" : "ar", true), import("@/lib/htmlToPdf")]);
+      pdf = await generatePdfFromHtml({ htmlContent: html, fileName, download: false, orientation: detectOrientation(html), footer: { enabled: false } });
+    }, (saved) => saved.entries.some((row) => matchesSignedIntake(row, signed)));
+    const requestGeneration = generation.current;
+    if (!await operation || !pdf || !mounted.current || generation.current !== requestGeneration) return;
+    try {
+      downloadPdfBlob(pdf, `${fileName}.pdf`);
+    } catch {
+      setError("failed");
+    }
+  }
+
   function sendFeedback(orderId: string, rating: number, comment: string) {
     return authenticated((activeSession) => submitVehiclePortalFeedback(token, activeSession, orderId, rating, comment), (saved) => saved.order?.id === orderId && saved.order.tracking?.feedback?.rating === rating && (saved.order.tracking.feedback.comment || "").trim() === comment.trim());
   }
@@ -264,6 +306,7 @@ function VehiclePortalSession({ token }: { token: string }) {
     failed: text("تعذّر إكمال العملية. تحقق من الاتصال وأعد المحاولة.", "The operation could not be completed. Check your connection and try again."),
   };
   const data = access?.data;
+  const signedIntake = confirmedSignature && data?.entries.some((row) => matchesSignedIntake(row, confirmedSignature)) ? confirmedSignature : null;
   const orderAvailable = !!data?.order?.enabled;
   const deliveryAvailable = !!data?.delivery?.enabled;
   const selectedTab = tab === "order" && !orderAvailable || tab === "delivery" && !deliveryAvailable ? "intake" : tab;
@@ -274,7 +317,7 @@ function VehiclePortalSession({ token }: { token: string }) {
         <div><h1 className="flex items-center gap-2 text-xl font-bold"><CarFront className="h-6 w-6" />{text("بوابة المركبة", "Vehicle portal")}</h1><p className="mt-1 text-sm text-muted-foreground">{text("الدخول وأمر العمل والتسليم في رابط واحد", "Intake, work order and delivery in one link")}</p></div>
         <Button variant="outline" size="sm" onClick={() => { setDocument(null); void i18n.changeLanguage(en ? "ar" : "en"); }}>{en ? "العربية" : "English"}</Button>
       </header>
-      {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{errors[error]}</p>}
+      {error && !signedIntake && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{errors[error]}</p>}
       {!data ? <Card className="mx-auto max-w-md space-y-5 p-5 sm:p-7">
         <div className="space-y-2"><LockKeyhole className="h-10 w-10 text-primary" /><h2 className="text-lg font-semibold">{text("تحقق من ملكية المركبة", "Verify your vehicle")}</h2><p className="text-sm text-muted-foreground">{text("أدخل رقم اللوحة وحروفها لفتح مستندات المركبة. تقبل الحروف العربية أو الإنجليزية.", "Enter your plate digits and letters to open the vehicle documents. Arabic and English letters are accepted.")}</p></div>
         <form onSubmit={unlock} className="space-y-4" autoComplete="off">
@@ -285,28 +328,39 @@ function VehiclePortalSession({ token }: { token: string }) {
       </Card> : <>
         <Card className="flex flex-wrap items-center justify-between gap-3 p-4"><div><h2 className="font-semibold">{[data.vehicle.make, data.vehicle.model, data.vehicle.year].filter(Boolean).join(" ")}</h2><p>{data.customer.name}</p><p className="font-mono" dir="ltr">{formatPlate(data.vehicle)}</p></div><Button variant="outline" size="sm" className="gap-2" onClick={() => { lock(); setError(null); }}><LogOut className="h-4 w-4" />{labels.lock}</Button></Card>
         <nav aria-label={text("مستندات المركبة", "Vehicle documents")} className="grid grid-cols-3 gap-2">
-          {([{ id: "intake" as const, icon: ClipboardCheck, enabled: true, label: text("الدخول والمراجعات", "Intake and reviews") }, { id: "order" as const, icon: Wrench, enabled: orderAvailable, label: text("أمر العمل", "Work order") }, { id: "delivery" as const, icon: CheckCircle2, enabled: deliveryAvailable, label: text("الاستلام والخروج النهائي", "Final delivery") }]).map(({ id, icon: Icon, enabled, label }) => <button key={id} type="button" disabled={!enabled || busy} aria-pressed={selectedTab === id} onClick={() => { setTab(id); setError(null); }} className={`flex min-h-28 flex-col items-center justify-center gap-2 rounded-xl border p-3 text-center text-sm font-medium disabled:opacity-50 ${selectedTab === id ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}><Icon className="h-7 w-7" /><span>{label}</span>{!enabled && <LockKeyhole aria-label={labels.unavailable} className="h-3 w-3" />}</button>)}
+          {([{ id: "intake" as const, icon: ClipboardCheck, enabled: true, label: text("الدخول والمراجعات", "Intake and reviews") }, { id: "order" as const, icon: Wrench, enabled: orderAvailable, label: text("أمر العمل", "Work order") }, { id: "delivery" as const, icon: CheckCircle2, enabled: deliveryAvailable, label: text("الاستلام والخروج النهائي", "Final delivery") }]).map(({ id, icon: Icon, enabled, label }) => <button key={id} ref={id === "intake" ? intakeTab : undefined} type="button" disabled={!enabled || busy} aria-pressed={selectedTab === id} onClick={() => { setTab(id); setError(null); }} className={`flex min-h-28 flex-col items-center justify-center gap-2 rounded-xl border p-3 text-center text-sm font-medium disabled:opacity-50 ${selectedTab === id ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}><Icon className="h-7 w-7" /><span>{label}</span>{!enabled && <LockKeyhole aria-label={labels.unavailable} className="h-3 w-3" />}</button>)}
         </nav>
-        <p className="text-sm text-muted-foreground">{text("يتفعّل أمر العمل بعد اعتماد المطالبة، والتسليم النهائي بعد اعتماد المدير. يبقى الرابط متاحًا خلال العمل ولمدة 10 أيام بعد التسليم النهائي.", "The work order opens after claim approval and final delivery opens after manager approval. This link stays available during workshop work and for 10 days after final delivery.")}</p>
+        {deliveryTarget !== null && !deliveryAvailable && <p role="alert" className="rounded-lg border p-3 text-sm">{text("التسليم المطلوب غير متاح حاليًا. يرجى مراجعة الورشة.", "This handover is not available. Please contact the workshop.")}</p>}
+        {selectedTab !== "delivery" && <p className="text-sm text-muted-foreground">{text("يتفعّل أمر العمل بعد اعتماد المطالبة، والتسليم النهائي بعد اعتماد المدير. يبقى الرابط متاحًا خلال العمل ولمدة 10 أيام بعد التسليم النهائي.", "The work order opens after claim approval and final delivery opens after manager approval. This link stays available during workshop work and for 10 days after final delivery.")}</p>}
         {selectedTab === "intake" && <section aria-label={text("نماذج الدخول والمراجعات", "Intake and review forms")} className="space-y-4">
           {data.entries.length === 0 && <Card className="p-4">{text("لا توجد نماذج دخول متاحة حاليًا.", "No intake forms are currently available.")}</Card>}
           {data.entries.map((entry) => {
+            const arrival = confirmedWorkshopArrival(entry);
             const isReview = !!entry.review_source_entry_id?.trim();
             const running = entry.running_status === "running";
             const stopped = entry.running_status === "not_running";
             const StatusIcon = running ? Power : stopped ? PowerOff : CircleHelp;
+            const media = photos[`${entry.id}:${entry.revision}`];
+            const fuel = visitRecordedValue(entry.fuel_level, en);
             return <Card key={`${entry.id}:${entry.revision}`} className="space-y-4 p-4 sm:p-5">
-              <header className="space-y-1"><p className="text-xs font-medium text-primary">{isReview ? text("زيارة مراجعة مرتبطة بالدخول السابق", "Review visit linked to the previous intake") : text("دخول واستلام المركبة", "Vehicle intake")}</p><h3 className="font-semibold">{entry.entry_number} · {text("الإصدار", "Revision")} {entry.revision}</h3><p className="text-sm text-muted-foreground">{entry.arrival_date} {entry.arrival_time}</p></header>
-              <div className="grid gap-3 sm:grid-cols-2"><div className="rounded-lg bg-muted/60 p-3"><p className="text-xs text-muted-foreground">{text("حالة المركبة", "Vehicle running status")}</p><p className="mt-1 flex items-center gap-2 font-medium"><StatusIcon className={`h-5 w-5 ${running ? "text-emerald-600" : stopped ? "text-red-600" : "text-muted-foreground"}`} />{running ? text("تعمل", "Running") : stopped ? text("لا تعمل", "Not running") : text("غير مسجلة", "Not recorded")}</p></div><div className="rounded-lg bg-muted/60 p-3"><p className="text-xs text-muted-foreground">{text("قراءة العداد", "Odometer")}</p><p className="mt-1 font-medium">{entry.mileage == null ? "—" : `${entry.mileage.toLocaleString(en ? "en-GB" : "ar-OM")} ${text("كم", "km")}`}</p></div></div>
-              {entry.condition && <div><h4 className="text-sm font-semibold">{text("وصف حالة المركبة", "Vehicle condition")}</h4><p className="whitespace-pre-wrap text-sm">{entry.condition}</p></div>}
-              {entry.review_reason && <div><h4 className="text-sm font-semibold">{text("سبب الرجوع للمراجعة", "Reason for review")}</h4><p className="whitespace-pre-wrap text-sm">{entry.review_reason}</p></div>}
-              <div><h4 className="text-sm font-semibold">{text("الملاحظات", "Notes")}</h4><p className="whitespace-pre-wrap text-sm">{entry.notes || "—"}</p></div>
+              <header className="space-y-1"><p className="text-xs font-medium text-primary">{isReview ? text("زيارة مراجعة مرتبطة بالدخول السابق", "Review visit linked to the previous intake") : text("دخول واستلام المركبة", "Vehicle intake")}</p><h3 className="font-semibold">{entry.entry_number} · {text("الإصدار", "Revision")} {entry.revision}</h3><p className="text-sm text-muted-foreground">{arrival?.date ?? entry.arrival_date} {arrival?.time ?? entry.arrival_time}</p></header>
+              <section className="space-y-3 rounded-xl border p-3 sm:p-4">
+                <h4 className="font-semibold">{text("حالة المركبة عند الاستلام", "Vehicle condition at intake")}</h4>
+                <dl className={`grid grid-cols-2 gap-2 ${fuel ? "sm:grid-cols-3" : ""}`}>
+                  <div className="rounded-lg bg-muted/60 p-3"><dt className="text-xs text-muted-foreground">{text("حالة التشغيل", "Vehicle running status")}</dt><dd className="mt-1 flex items-center gap-2 font-medium"><StatusIcon aria-hidden="true" className={`h-5 w-5 shrink-0 ${running ? "text-emerald-600" : stopped ? "text-red-600" : "text-muted-foreground"}`} />{running ? text("تعمل", "Running") : stopped ? text("لا تعمل", "Not running") : text("غير مسجلة", "Not recorded")}</dd></div>
+                  <div className="rounded-lg bg-muted/60 p-3"><dt className="text-xs text-muted-foreground">{text("قراءة العداد", "Odometer")}</dt><dd className="mt-1 font-medium">{entry.mileage == null ? "—" : `${entry.mileage.toLocaleString(en ? "en-GB" : "ar-OM")} ${text("كم", "km")}`}</dd></div>
+                  {fuel && <div className="rounded-lg bg-muted/60 p-3"><dt className="text-xs text-muted-foreground">{text("مستوى الوقود", "Fuel level")}</dt><dd className="mt-1 font-medium">{fuel}</dd></div>}
+                </dl>
+                {entry.condition && <div><h5 className="text-sm font-semibold">{text("وصف حالة المركبة", "Vehicle condition")}</h5><p className="whitespace-pre-wrap break-words text-sm">{entry.condition}</p></div>}
+                {entry.review_reason && <div><h5 className="text-sm font-semibold">{text("سبب الرجوع للمراجعة", "Reason for review")}</h5><p className="whitespace-pre-wrap break-words text-sm">{entry.review_reason}</p></div>}
+                {entry.notes && <div><h5 className="text-sm font-semibold">{text("الملاحظات", "Notes")}</h5><p className="whitespace-pre-wrap break-words text-sm">{entry.notes}</p></div>}
+              </section>
               {isReview && <div className={`rounded-lg border p-3 ${entry.new_damage === true ? "border-amber-400 bg-amber-50/60 dark:bg-amber-950/20" : ""}`}><h4 className="font-semibold">{text("هل توجد أضرار جديدة؟", "Any new damage?")}</h4><p>{entry.new_damage === true ? text("نعم، توجد أضرار جديدة", "Yes, new damage is recorded") : entry.new_damage === false ? text("لا توجد أضرار جديدة", "No new damage") : text("لم يُسجّل تقييم الأضرار لهذه الزيارة.", "Damage assessment not recorded for this visit.")}</p>{entry.new_damage_notes && <p className="mt-2 whitespace-pre-wrap text-sm">{entry.new_damage_notes}</p>}</div>}
-              <Button variant="outline" size="sm" className="gap-2" disabled={busy} onClick={() => void showPhotos(entry)}><Images className="h-4 w-4" />{labels.photos}</Button>
-              {photos[entry.id + ":" + entry.revision] && <div className="grid grid-cols-2 gap-2">
-                {photos[entry.id + ":" + entry.revision].length === 0 && <p className="col-span-2 text-sm text-muted-foreground">{text("لا توجد صور محفوظة لهذا النموذج.", "No photos are saved for this form.")}</p>}
-                {photos[entry.id + ":" + entry.revision].map((photo) => <figure key={photo.id} className="space-y-1"><img src={photo.url} alt={photo.caption || text("صورة حالة المركبة", "Vehicle condition photo")} className="aspect-video w-full rounded-lg border object-contain" referrerPolicy="no-referrer" />{photo.caption && <figcaption className="text-xs">{photo.caption}</figcaption>}</figure>)}
-              </div>}
+              <VehiclePortalDamageDetails entry={entry} language={en ? "en" : "ar"} />
+              <div className="space-y-3">
+                <Button variant="outline" size="sm" className="min-h-11 gap-2" disabled={busy} onClick={() => void showPhotos(entry)}><Images aria-hidden="true" className="h-4 w-4" />{media ? text("تحديث صور حالة المركبة", "Refresh vehicle condition photos") : labels.photos}</Button>
+                {media && <VehiclePortalPhotoCarousel photos={media} language={en ? "en" : "ar"} />}
+              </div>
               {(en ? entry.declaration_en : entry.declaration_ar) && <p className="whitespace-pre-wrap rounded-lg border p-3 text-sm">{en ? entry.declaration_en : entry.declaration_ar}</p>}
               {entry.legacy_signature ? <LegacyIntakeSignatureRecord entry={entry} text={text} en={en} /> : entry.signed ? <><SignatureRecord name={entry.signer_name} idNumber={entry.signer_id_number} at={entry.signed_at} signature={entry.signature_data_url} text={text} en={en} />{entry.has_frozen_document !== false ? <Button variant="outline" disabled={busy} className="h-auto min-h-11 max-w-full gap-2 whitespace-normal text-start" onClick={() => void preview(entry)}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}{labels.document}</Button> : <p className="text-sm text-muted-foreground">{text("النسخة الأصلية الموقّعة غير متاحة للتنزيل.", "The original signed document is unavailable for download.")}</p>}</> : <SignatureForm text={text} name={entry.delivered_by?.full_name} idNumber={entry.delivered_by?.id_number} requireIdentity disabled={busy} consentLabel={intakeConsentLabel(text, isReview)} onSubmit={(name, signature, consent, idNumber) => signIntake(entry, name, idNumber || "", signature, consent)} />}
               {entry.releases?.map((release) => <section key={release.id} className="space-y-3 rounded-lg border p-3"><h4 className="font-semibold">{text("إذن الخروج المؤقت للفحص", "Temporary inspection release")} · {release.release_number}</h4><ReleaseReport release={release} text={text} en={en} /><p className="whitespace-pre-wrap text-sm">{en ? release.declaration_en : release.declaration_ar}</p>{release.signed_at ? <SignatureRecord name={release.signer_name} at={release.signed_at} signature={release.signature_data_url} text={text} en={en} /> : release.status === "awaiting_signature" ? <SignatureForm key={`${release.id}:${release.digest}`} text={text} name={release.recipient_name || release.form_data?.recipient_name} disabled={busy} consentLabel={text("قرأت إذن الخروج المؤقت وأوافق على إقراره وحفظ توقيعي عليه.", "I have read the temporary release and agree to its declaration and to save my signature.")} onSubmit={(name, signature, consent) => authenticated((session) => signVehiclePortalRelease(token, session, release, name, signature, consent), (saved) => saved.entries.some((row) => row.releases?.some((item) => item.id === release.id && item.digest === release.digest && !!item.signed_at)))} /> : <p className="text-sm text-muted-foreground">{text("لم يجهّز إذن الخروج للتوقيع بعد.", "The release is not ready for signature yet.")}</p>}</section>)}
@@ -318,7 +372,26 @@ function VehiclePortalSession({ token }: { token: string }) {
           {!!data.order.work_items?.length && <div><h3 className="font-semibold">{text("الأعمال المعتمدة", "Approved work")}</h3><ol className="list-inside list-decimal space-y-2 pt-2">{data.order.work_items.map((item, index) => <li key={index} className="rounded-lg border p-3 text-sm"><span className="font-medium">{item.title}</span>{item.note && <p className="whitespace-pre-wrap pt-1 text-muted-foreground">{item.note}</p>}</li>)}</ol></div>}<p className="whitespace-pre-wrap text-sm">{en ? data.order.declaration_en : data.order.declaration_ar}</p>{data.order.legacy_signature ? <p className="rounded-lg border border-amber-300 bg-amber-50/50 p-3 text-sm dark:bg-amber-950/20">{text("موقّع سابقًا؛ نسخة محتوى المستند الأصلي الموقّع غير متاحة.", "Previously signed; the original signed content snapshot is unavailable.")}</p> : data.order.signed ? <SignatureRecord name={data.order.signer_name} at={data.order.signed_at} signature={data.order.signature_data_url} text={text} en={en} /> : <SignatureForm key={`${data.order.id}:${data.order.digest}`} text={text} name={data.customer.name} disabled={busy} consentLabel={text("قرأت أمر العمل والأعمال الموضحة وأوافق على حفظ توقيعي على إقراره.", "I have read the work order and listed work and agree to save my signature on its declaration.")} onSubmit={(name, signature, consent) => authenticated((session) => signVehiclePortalOrder(token, session, data.order!, name, signature, consent), (saved) => saved.order?.signed === true && saved.order.id === data.order?.id && saved.order.digest === data.order?.digest)} />}
           {data.order.tracking && <VehiclePortalOrderTracking key={data.order.id} tracking={data.order.tracking} language={en ? "en" : "ar"} busy={busy} onFeedback={(rating, comment) => sendFeedback(data.order!.id || "", rating, comment)} onNote={(note) => sendNote(data.order!.id || "", note)} />}
         </Card>}
-        {selectedTab === "delivery" && data.delivery?.enabled && <Card className="space-y-4 p-5"><h2 className="text-lg font-semibold">{text("تأكيد استلام وخروج المركبة", "Vehicle delivery confirmation")}</h2><p>{text("وصل الاستلام المرتبط", "Linked intake receipt")}: {data.delivery.receipt_number || "—"}</p>{data.delivery.work_summary && <p className="whitespace-pre-wrap">{data.delivery.work_summary}</p>}<SignatureRecord name={data.delivery.recipient_name} at={data.delivery.delivered_at} signature={data.delivery.signature_data_url} text={text} en={en} /></Card>}
+        {selectedTab === "delivery" && data.delivery?.enabled && session && <PortalDeliveryPanel
+          key={data.delivery.receipt_number} token={token} session={session} data={data} target={deliveryTarget}
+          language={en ? "en" : "ar"} onAccessError={fail}
+          original={<div className="space-y-2 pt-2 text-sm">
+            <p>{text("رقم التسليم", "Handover number")} <bdi>{data.delivery.receipt_number || "—"}</bdi></p>
+            {data.delivery.work_summary && <p className="whitespace-pre-wrap">{data.delivery.work_summary}</p>}
+            <SignatureRecord at={data.delivery.delivered_at} signature={data.delivery.signature_data_url} text={text} en={en} />
+          </div>} />}
+        <Dialog open={!!signedIntake} onOpenChange={(open) => { if (!open && !busy) { setConfirmedSignature(null); setError(null); } }}>
+          {signedIntake && <DialogContent dir={en ? "ltr" : "rtl"} layout="safe" hideCloseButton className="items-center gap-4 p-6 text-center" onCloseAutoFocus={(event) => { event.preventDefault(); intakeTab.current?.focus(); }}>
+            <div className="rounded-full bg-emerald-100 p-3 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"><CheckCircle2 aria-hidden="true" className="h-9 w-9" /></div>
+            <DialogTitle className="text-xl leading-snug">{text("تم حفظ التوقيع وإصدار الوصل", "Signature saved and receipt issued")}</DialogTitle>
+            <DialogDescription>{text("رقم الوصل", "Receipt number")} <bdi className="font-semibold">{signedIntake.receipt_number}</bdi></DialogDescription>
+            {error && <p role="alert" className="text-sm text-destructive">{errors[error]}</p>}
+            <Button type="button" disabled={busy} className="h-auto min-h-11 w-full gap-2 whitespace-normal" onClick={() => void downloadIntake(signedIntake)}>
+              {busy ? <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" /> : <Download aria-hidden="true" className="h-4 w-4 shrink-0" />}{text("تحميل نموذج دخول المركبة والوصل", "Download vehicle intake form and receipt")}
+            </Button>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => { setConfirmedSignature(null); setError(null); }}>{text("إغلاق", "Close")}</Button>
+          </DialogContent>}
+        </Dialog>
         <PdfPreviewDialog open={!!document} onOpenChange={(open) => { if (!open) setDocument(null); }} htmlContent={document?.html || ""} title={text("الوصل مع نموذج دخول المركبة", "Receipt with vehicle intake form")} fileName={`vehicle-intake-${document?.number || "document"}`} allowShare={false} />
       </>}
     </div>

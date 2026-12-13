@@ -9,6 +9,7 @@ const messages: Record<string, [string, string]> = {
   CUSTODY_LEGACY_FORBIDDEN: ["الاستثناء يحتاج صلاحية خاصة ويقتصر على الزيارات القديمة.", "A legacy exception requires separate permission and a pre-existing visit."],
   CUSTODY_REASON_REQUIRED: ["اكتب سببًا واضحًا من خمسة أحرف على الأقل.", "Enter a clear reason of at least five characters."],
   CUSTODY_SIGNED_REVISION_REQUIRED: ["يجب توقيع الإصدار الحالي من نموذج الدخول أولًا.", "Sign the current intake revision first."],
+  CUSTODY_INTAKE_COMPLETION_REQUIRED: ["سجّل وصول المركبة وأكمل الاستلام الفعلي أولًا.", "Record the vehicle's arrival and complete the physical intake first."],
   CUSTODY_STALE_REVISION: ["تغير نموذج الدخول؛ أعد تحميله وراجعه قبل التوقيع.", "The intake form changed. Reload and review it before signing."],
   CUSTODY_STALE_SIGNATURE_LINK: ["تغير نموذج الدخول؛ اطلب رابط توقيع جديدًا.", "The intake form changed. Request a new signing link."],
   CUSTODY_COMPLETED_VISIT_IMMUTABLE: ["لا يمكن تعديل نموذج زيارة تم تسليمها بوصل مستخدم.", "An intake form already delivered using its receipt is read-only."],

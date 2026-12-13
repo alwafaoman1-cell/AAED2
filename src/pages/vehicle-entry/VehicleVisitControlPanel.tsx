@@ -2,13 +2,13 @@ import { VehicleReviewWorkflowPanel } from "@/components/vehicle-entry/VehicleRe
 import { isVehicleReviewVisit } from "@/lib/vehicleReviewVisit";
 import { VehicleReviewReturnAction } from "@/components/vehicle-entry/VehicleReviewReturnAction";
 import { useCallback,useEffect,useRef,useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { VehicleEntryInspectionAction } from "@/components/vehicle-entry/VehicleEntryInspectionAction";
 import { VehicleVisitInlineActions,type VehicleVisitInlineActionHandle } from "@/components/vehicle-entry/VehicleVisitInlineActions";
 import { VehicleVisitLocationPanel, type VehicleVisitLocationHandle } from "@/components/vehicle-entry/VehicleVisitLocationPanel";
 import { VehicleVisitManagerControls, type VehicleVisitManagerControlsHandle } from "@/components/vehicle-entry/VehicleVisitManagerControls";
 import type { VehicleCenterActionRequest } from "@/lib/vehicleCenterPresentation";
-import {vehicleVisitActionTime} from '@/lib/vehicleVisitIntake';
+import {needsPhysicalIntakeCompletion,vehicleVisitActionTime} from '@/lib/vehicleVisitIntake';
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowRight, ClipboardList, Loader2, ShieldAlert } from "lucide-react";
@@ -52,6 +52,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
   presentation?: "default" | "workspace";
 }) {
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
   const { user, profile, hasRole } = useAuth();
   const { requirementsEnabled } = useWorkflowRequirements();
   const inlineActions=useRef<VehicleVisitInlineActionHandle>(null);
@@ -83,6 +84,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
   const staff = useQuery({ queryKey: ["vehicle_visit", "staff", profile?.tenant_id], queryFn: listVehicleVisitStaff, staleTime: 300_000 });
   const visit = detail.data;
   const entry = visit?.entry;
+  const completionPending = needsPhysicalIntakeCompletion(entry);
   const claim = entry?.claim || entry?.converted_claim;
   const order = entry?.work_order || entry?.converted_work_order;
   const safeOrderLink=hasConfirmedVehicleEntryWorkOrderLink(entry,order);
@@ -139,7 +141,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
   const nextBlocker = getVehicleVisitNextBlocker(next, entry, hasRole, Boolean(visit?.hasFinalHandover), requirementsEnabled);
   const canOpenClaimApproval = canAdvance && supervisor && nextBlocker === "claimApprovalRequired"
     && billingKind === "insurance" && claim?.status === "pending" && Boolean(claim.id && onRequestClaimApproval);
-  const canOpenHandover=canAdvance&&next==='delivered'&&nextBlocker==='signedHandoverRequired'&&(!requirementsEnabled||order?.status==='completed')
+  const canOpenHandover=!completionPending&&canAdvance&&next==='delivered'&&nextBlocker==='signedHandoverRequired'&&(!requirementsEnabled||order?.status==='completed')
     &&safeOrderLink&&hasRole('admin','manager','supervisor')&&(!supervisor||Boolean(onRequestHandover));
   const canReviewOrder=canAdvance&&['finishWorkFirst','workOrderStatusInvalid','deliveryWorkOrderConflict'].includes(nextBlocker||'')
     &&safeOrderLink&&hasRole('admin','manager','supervisor','technician')&&(!supervisor||Boolean(onRequestWorkOrderStatus));
@@ -288,7 +290,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     { label: t("vehicleVisit.expenses"), value: String(visit.expenses.length), href: safeOrderLink && order?.order_number ? `/work-orders/${encodeURIComponent(order.order_number)}` : "" },
     { label: t("vehicleVisit.cashInvoices"), value: String(visit.cashInvoices.length), href: visit.cashInvoices[0]?.id ? `/sales/invoices/${visit.cashInvoices[0].id}` : "" },
     { label: t("vehicleVisit.insuranceInvoices"), value: String(visit.insuranceInvoices.length), href: claim?.id ? `/insurance/${claim.id}` : "" },
-    { label: t("vehicleVisit.handover"), value: visit.handovers.find((row: any) => row.status === "finalized" && row.work_order_id === order?.id)?.receipt_number || "—", href: safeOrderLink && order?.order_number ? `/work-orders/${encodeURIComponent(order.order_number)}/delivery` : "" },
+    { label: t("vehicleVisit.handover"), value: visit.handovers.find((row: any) => row.status === "finalized" && row.work_order_id === order?.id)?.receipt_number || "—", href: !completionPending && safeOrderLink && order?.order_number ? `/work-orders/${encodeURIComponent(order.order_number)}/delivery` : "" },
   ];
   const referenceCards = <div className={`grid grid-cols-2 gap-2 ${supervisor ? "sm:grid-cols-3" : "md:grid-cols-3 xl:grid-cols-5"}`}>
     {refs.map((ref) => <div key={ref.label} className="min-w-0 rounded-lg border border-border p-3">
@@ -300,6 +302,10 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
     <label className="block text-sm">{t("vehicleVisit.notes")}<Textarea rows={2} value={notes} maxLength={2000} onChange={(event) => setNotes(event.target.value)} /></label>
     <label className="block text-sm">{t("vehicleVisit.requirements")}<Textarea rows={2} value={requirements} maxLength={2000} onChange={(event) => setRequirements(event.target.value)} /></label>
   </>;
+  const intakePath = `${supervisor ? "/supervisor/entry" : "/vehicle-entry"}/${encodeURIComponent(entryId)}/edit?completeIntake=1`;
+  const locationPanel = <VehicleVisitLocationPanel ref={locationActions} visit={visit} onChanged={refreshVisit}
+    onManagerLocation={managerControlsAvailable ? presence => managerActions.current?.open({ presence }) : undefined}
+    onCompleteIntake={() => navigate(intakePath)} />;
 
   return <Card className={`space-y-4 p-4 ${supervisor ? "[&_button]:min-h-11 [&_input]:min-h-11 [&_summary]:min-h-11 [&_select]:min-h-11" : ""}`} dir={i18n.language.startsWith("ar") ? "rtl" : "ltr"}>
     {!workspace && <div className="flex flex-wrap items-start justify-between gap-3">
@@ -365,8 +371,9 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
       </details>}
     {entry.vehicle_condition?.review_return && <section className="rounded-lg border p-3 text-sm space-y-2"><h3 className="font-semibold">{i18n.language.startsWith("en") ? "Review visit after delivery" : "زيارة مراجعة بعد التسليم"}</h3><Link className="text-primary underline" to={`/vehicle-entry/${entry.vehicle_condition.review_return.source_entry_id}`}>{entry.vehicle_condition.review_return.source_entry_number} / {entry.vehicle_condition.review_return.source_handover_number}</Link><p>{entry.vehicle_condition.review_return.reason}</p><p>{entry.vehicle_condition.review_return.arrival_condition}</p><p className="whitespace-pre-wrap">{entry.vehicle_condition.review_return.notes}</p></section>}
     {current === "delivered" && <VehicleReviewReturnAction entryId={entryId} />}
-    {!workspace && <><VehicleVisitLocationPanel ref={locationActions} visit={visit} onChanged={refreshVisit} onManagerLocation={managerControlsAvailable?presence=>managerActions.current?.open({presence}):undefined}/><VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/></>}
-    {!supervisor && <VehicleVisitInlineActions ref={inlineActions} entry={entry} onChanged={refreshVisit} hideDeliveryAction={Boolean(canOpenHandover)} hideStatusAction={workspace && canReviewOrder} presentation={presentation}/>}
+    {(!workspace || completionPending) && locationPanel}
+    {!workspace && <VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/>}
+    {!supervisor && <VehicleVisitInlineActions ref={inlineActions} entry={entry} onChanged={refreshVisit} hideDeliveryAction={Boolean(canOpenHandover) || completionPending} hideStatusAction={workspace && canReviewOrder} presentation={presentation}/>}
     <div className="flex flex-wrap gap-2">
       {!supervisor && <VehicleEntryInspectionAction entry={visit.entry} tab={getVehicleCenterTab(visit)} />}
       {canAdvance && next && <Button variant={supervisor ? "default" : "outline"} disabled={(Boolean(nextBlocker)&&!canOpenClaimApproval&&!canOpenHandover&&!canReviewOrder) || mutation.isPending} onClick={handleNext}><ArrowRight className="me-2 h-4 w-4 rtl:rotate-180" aria-hidden="true" />{canOpenClaimApproval ? t("vehicleVisitMessages.approve") : canReviewOrder?t('vehicleVisitWorkspace.reviewOrder'):`${t("vehicleVisit.next")}: ${stageLabel(next)}`}</Button>}
@@ -383,7 +390,7 @@ export function VehicleVisitControlPanel({ entryId, supervisor = false, onReques
       : <Link to={prerequisiteHref} className="inline-flex min-h-11 items-center font-semibold underline">{t("vehicleVisit.openPrerequisite")}</Link>}</>}</div>}
     {workspace && <details className="rounded-lg border border-border p-3">
       <summary className="min-h-11 cursor-pointer py-2 font-semibold">{i18n.language.startsWith("en") ? "Location and administrative corrections" : "الموقع والتصحيحات الإدارية"}</summary>
-      <div className="space-y-3 pt-3"><VehicleVisitLocationPanel ref={locationActions} visit={visit} onChanged={refreshVisit} onManagerLocation={managerControlsAvailable?presence=>managerActions.current?.open({presence}):undefined}/><VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/></div>
+      <div className="space-y-3 pt-3">{!completionPending && locationPanel}<VehicleVisitManagerControls ref={managerActions} visit={visit} onChanged={refreshVisit}/></div>
     </details>}
     {!supervisor && !claim && canManage && !visit.reviewReason && current !== "cancelled" && current !== "delivered" && cancelBlocker &&
       <p className="text-sm text-muted-foreground">{t(`vehicleVisit.${cancelBlocker}`)}</p>}

@@ -1,5 +1,7 @@
+import { whatsappDraftLabels } from "./whatsappDraft";
 import i18n from "@/i18n";
 const ar = {
+  ...whatsappDraftLabels.ar,
   temporary_release_signature:'رابط توقيع المعاينة والخروج المؤقت',prepareSignatureLink:'تجهيز رابط توقيع المحضر',
   title: "رسائل عميل الزيارة", loading: "جارٍ التحقق من الزيارة والعميل والموقع الحالي…", retry: "تحديث والتحقق مجددًا",
   approval: "موافقة التأمين", entry_receipt: "رابط استلام وتوقيع الدخول", temporary_release: "محضر الخروج المؤقت المكتمل",
@@ -35,6 +37,7 @@ const ar = {
   },
 };
 const en = {
+  ...whatsappDraftLabels.en,
   temporary_release_signature:'Inspection temporary-release signature link',prepareSignatureLink:'Prepare report signature link',
   title: "Visit customer messages", loading: "Verifying the visit, customer and current location…", retry: "Refresh and verify",
   approval: "Insurance approval", entry_receipt: "Entry receipt / signature link", temporary_release: "Completed temporary-release report",

@@ -104,6 +104,10 @@ describe("supervisor intake scope isolation", () => {
       act(() => { h.result.current.selectCustomer({ id: "fresh-customer", name: "Fresh visitor", phone: "99112233" }); h.result.current.patchVehicle({ plate_number: "9876", make: "Toyota" }); h.result.current.patchCondition({ running_status: "running" }); });
     }
     await waitFor(() => expect(h.result.current.canSave).toBe(true));
+    const savedInspection = { ...entry(), vehicle_location: "مع العميل",
+      vehicle_condition: { visit_purpose: "inspection", arrival_confirmation: "pending", preliminary_inspection: true } };
+    mock.save.mockResolvedValueOnce(savedInspection);
+    mock.get.mockResolvedValueOnce(savedInspection);
     await act(async () => { await h.result.current.handleSave("Issued"); });
     expect(mock.save).toHaveBeenCalledOnce(); expect(mock.link).not.toHaveBeenCalled(); expect(mock.upload).not.toHaveBeenCalled();
     expect(mock.navigate).toHaveBeenCalledWith("/supervisor/entry/saved-entry/complete", { replace: true });

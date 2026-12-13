@@ -28,6 +28,16 @@ export function VehicleEntryConditionStep({editor,compact=false}:{editor:Vehicle
   );
   const runningStatus = <VehicleRunningStatusField value={form.condition.running_status} allowUnknown={Boolean(form.id && form.status !== "Draft")} onChange={running_status => patchCondition({ running_status })}/>;
   const technicalFields = <VehicleTechnicalDeclarationFields value={technicalForm} onChange={setTechnicalForm} identityReadOnly={!form.id} reportAuthorName={profile?.full_name || ""}/>;
+  if (editor.isPreliminaryInspection) return <Section title={t("vehicleIntakeWizard.preliminary.condition")}>
+    {runningStatus}
+    <Field label={t("vehicleIntakeWizard.preliminary.damage")}><Textarea rows={2} value={form.condition.visible_damage} onChange={(event) => patchCondition({ visible_damage: event.target.value })} /></Field>
+    <EntryDisclosure title={t("vehicleIntakeWizard.notes")}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={t("vehicleIntakeWizard.odometer")}><Input dir="ltr" inputMode="numeric" value={form.vehicle.mileage} onChange={(event) => patchVehicle({ mileage: event.target.value })} /></Field>
+        <Field label={t("vehicleIntakeWizard.notes")}><Textarea rows={2} value={form.condition.additional_notes} onChange={(event) => patchCondition({ additional_notes: event.target.value })} /></Field>
+      </div>
+    </EntryDisclosure>
+  </Section>;
   const measurements = <>
         <Field label={t("vehicleIntakeWizard.keys")}><Input value={form.contents.keys_count} onChange={e=>patchContents({keys_count:e.target.value})}/></Field>
         <Field label={t("vehicleIntakeWizard.fuelLevel")}><Select value={form.contents.fuel_level} onValueChange={value=>patchContents({fuel_level:value})}>

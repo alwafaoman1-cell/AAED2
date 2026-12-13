@@ -1,6 +1,8 @@
+import { whatsappDraftLabels } from "./whatsappDraft";
 import i18n from "@/i18n";
 
 const en = {
+  ...whatsappDraftLabels.en,
   title: "Customer WhatsApp center", subtitle: "One place for this visit's customer messages, protected documents and sending history.",
   templates: "Templates", history: "Message history", category: "Communication stage", case: "Message case",
   intake: "Intake and reviews", repair: "Approval and repair", delivery: "Release and delivery", general: "Follow-up and custom",
@@ -8,6 +10,11 @@ const en = {
   loading: "Loading current customer and visit…", refresh: "Refresh", close: "Close", available: "Available", unavailable: "Not available yet",
   prepare: "Prepare preview", preparing: "Preparing…", placeholder: "Choose a message case, then prepare its preview.",
   prepareHint: "The preview uses the current saved visit. No message is sent until you review it and press Send.",
+  awaitingApproval: "Awaiting manager approval", approveDelivery: "Approve final delivery for customer viewing",
+  approving: "Confirming approval and preparing preview…",
+  approvalHint: "Delivery is recorded. Approval makes the handover visible in the customer portal and opens a preview here. You send the message separately.",
+  approvalConflict: "Refresh and check the handover and vehicle owner before approving customer access.",
+  approvalError: "We could not verify approval and prepare the preview. Refresh the visit and check the portal status. No message was sent.",
   portalMissing: "The customer portal will be prepared only when you request a preview.",
   portalActive: "Customer portal active", portalPaused: "Customer portal paused", portalExpired: "Customer portal expired", portalUnprepared: "Customer portal not prepared",
   privacy: "Messages include the customer's name, vehicle model/year and one protected portal link. Plate details, identity numbers and financial details are not added to templates.",
@@ -83,6 +90,7 @@ const en = {
 };
 
 const ar = {
+  ...whatsappDraftLabels.ar,
   title: "مركز رسائل واتساب للعميل", subtitle: "مكان واحد لرسائل عميل الزيارة والمستندات المحمية وسجل الإرسال.",
   templates: "قوالب الرسائل", history: "سجل الرسائل", category: "مرحلة التواصل", case: "حالة الرسالة",
   intake: "الدخول والمراجعات", repair: "الاعتماد والإصلاح", delivery: "الخروج والتسليم", general: "المتابعة والرسائل الخاصة",
@@ -90,6 +98,11 @@ const ar = {
   loading: "جارٍ قراءة بيانات العميل والزيارة الحالية…", refresh: "تحديث", close: "إغلاق", available: "متاح", unavailable: "غير متاح حاليًا",
   prepare: "تجهيز المعاينة", preparing: "جارٍ التجهيز…", placeholder: "اختر حالة الرسالة ثم جهّز معاينتها.",
   prepareHint: "تعتمد المعاينة على الزيارة المحفوظة. لا تُرسل الرسالة إلا بعد مراجعتها والضغط على إرسال.",
+  awaitingApproval: "بانتظار اعتماد المدير", approveDelivery: "اعتماد إظهار التسليم النهائي للعميل",
+  approving: "جارٍ التحقق من الاعتماد وتجهيز المعاينة…",
+  approvalHint: "تم تسجيل التسليم. بالاعتماد يظهر المحضر في بوابة العميل وتفتح المعاينة هنا. لن تُرسل الرسالة إلا عند الضغط على إرسال.",
+  approvalConflict: "حدّث بيانات الزيارة وتحقق من محضر التسليم ومالك المركبة قبل اعتماد إظهاره للعميل.",
+  approvalError: "تعذّر التحقق من الاعتماد وتجهيز المعاينة. حدّث الزيارة وتحقق من حالة البوابة. لم تُرسل أي رسالة.",
   portalMissing: "لن يُجهّز رابط العميل إلا عند طلب معاينة الرسالة.",
   portalActive: "بوابة العميل فعالة", portalPaused: "بوابة العميل متوقفة", portalExpired: "انتهت صلاحية بوابة العميل", portalUnprepared: "بوابة العميل غير مجهزة",
   privacy: "تتضمن القوالب اسم العميل ونوع المركبة وسنتها ورابط بوابة واحدًا محميًا. لا تُضاف اللوحة أو أرقام الهوية أو التفاصيل المالية إلى القوالب.",

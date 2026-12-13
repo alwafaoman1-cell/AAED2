@@ -24,6 +24,8 @@ import "@/lib/i18n/vehicleEntryLabels";
 import { useSupervisorTheme } from "@/hooks/useSupervisorTheme";
 import { APPROVAL_IDLE_ALERT_PARAM, useApprovalIdleVehicles } from "@/hooks/useApprovalIdleVehicles";
 import { SUPERVISOR_ACTIVITY_PATH } from "@/lib/supervisorActivity";
+import { isQueryDatabaseTimeout } from "@/lib/queryRetry";
+import "@/i18n/vehicleCenterUpgrade";
 
 const SupervisorActionPanel = lazy(() => import("@/components/supervisor/SupervisorActionPanel").then((module) => ({ default: module.SupervisorActionPanel })));
 const tabs = ["in_workshop", "awaiting_arrival", "with_customer", "needs_review", "delivered", "cancelled", "legacy"] as const;
@@ -96,7 +98,7 @@ export default function SupervisorApp() {
     },
     enabled: Boolean(profile?.tenant_id) && !showingApprovalIdle && resultTab !== "legacy" && !usingOverdueFirstPage,
     staleTime: visibleListRefreshMs,
-    refetchInterval: selection ? false : visibleListRefreshMs,
+    refetchInterval: (query) => selection ? false : isQueryDatabaseTimeout(query.state.error) ? backgroundCountRefreshMs : visibleListRefreshMs,
   });
   const legacy = useQuery({
     queryKey: ["job_orders", "supervisor_legacy", profile?.tenant_id, channel, page],
@@ -105,18 +107,19 @@ export default function SupervisorApp() {
     staleTime: visibleListRefreshMs,
   });
   const mainList = resultTab === "legacy" ? legacy : center;
+  const backgroundReady = mainList.isSuccess && !mainList.isFetching;
   const overdueRefreshMs = usingOverdueFirstPage ? visibleListRefreshMs : backgroundCountRefreshMs;
   // The count reuses its first page. A direct click gets priority; otherwise
   // let the foreground list finish before asking the server for the count.
   const overdueFirstPage = useQuery({
     queryKey: ["vehicle_visit", "center", "supervisor", profile?.tenant_id, "overdue", {}, 1],
     queryFn: () => listSupervisorVisits({ tab: "overdue", page: 1, filters: {} }),
-    enabled: Boolean(profile?.tenant_id) && !showingApprovalIdle && (showingOverdue || !mainList.isPending),
+    enabled: Boolean(profile?.tenant_id) && !showingApprovalIdle && (showingOverdue || backgroundReady),
     staleTime: overdueRefreshMs,
     // Realtime invalidations also refresh these queries when relevant records change.
-    refetchInterval: selection ? false : overdueRefreshMs,
+    refetchInterval: (query) => selection ? false : isQueryDatabaseTimeout(query.state.error) ? backgroundCountRefreshMs : overdueRefreshMs,
   });
-  const approvalIdleSummary = useApprovalIdleVehicles({ enabled: !showingApprovalIdle && !mainList.isPending, pause: Boolean(selection) });
+  const approvalIdleSummary = useApprovalIdleVehicles({ enabled: !showingApprovalIdle && backgroundReady, pause: Boolean(selection) });
   const approvalIdleList = useApprovalIdleVehicles({ enabled: showingApprovalIdle, page: approvalIdlePage, pageSize: SUPERVISOR_PAGE_SIZE, pause: Boolean(selection) });
   const approvalIdle = showingApprovalIdle ? approvalIdleList : approvalIdleSummary;
   const approvalIdleTotal = approvalIdle.isSuccess ? approvalIdle.data.total : undefined;
@@ -403,7 +406,7 @@ export default function SupervisorApp() {
       {!showingApprovalIdle && !submittedSearch && !SUPERVISOR_CENTER_CHANNEL_SUPPORTED && resultTab !== "legacy" && <p role="status" className="text-xs text-muted-foreground">{t("channelPending")}</p>}
       {resultTab === "legacy" && <p className="rounded-lg border border-border bg-muted/50 p-3 text-xs">{t("legacyNotice")}</p>}
       {!profile?.tenant_id || active.isPending ? <p role="status" className="py-8 text-center text-sm">{t("loading")}</p>
-        : error ? <section role="alert" className="rounded-xl border border-destructive p-4 text-sm"><p>{t("loadError")}</p><Button className="mt-3 min-h-11" onClick={() => void active.refetch()}>{t("retry")}</Button></section>
+        : error ? <section role="alert" className="rounded-xl border border-destructive p-4 text-sm"><p>{t(isQueryDatabaseTimeout(error) ? "vehicleCenterUpgrade:timedOut" : "loadError")}</p><Button className="mt-3 min-h-11" disabled={active.isFetching} onClick={() => void active.refetch()}>{t("retry")}</Button></section>
           : <>
             {resultTab !== "active" && total !== undefined && <p role="status" className="text-sm text-muted-foreground">{t(resultTab === "legacy" ? "candidateTotal" : "total", { count: total })}</p>}
             {rows.length ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">

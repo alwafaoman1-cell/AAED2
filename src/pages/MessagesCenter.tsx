@@ -12,6 +12,12 @@ import { MessageCircle, Mail, Phone, RefreshCw, Send, Loader2, Inbox, MessageSqu
 import { toast } from "sonner";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Textarea } from "@/components/ui/textarea";
+import { useTranslation } from "react-i18next";
+import { useWhatsAppMode } from "@/lib/messaging/whatsappMode";
+import { sendUnifiedMessage as dispatchMessage } from "@/lib/messaging/messagingService";
+import { dispatchSavedNotification } from "@/lib/messaging/customerNotification";
+import { isWhatsAppDraft, withWhatsAppWindow } from "@/lib/messaging/whatsappDraft";
+import { whatsappDraftLabels } from "@/lib/i18n/whatsappDraft";
 
 const PAGE_SIZE = 50;
 
@@ -89,6 +95,10 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 export default function MessagesCenter() {
+  const { i18n } = useTranslation();
+  const en = i18n.language.startsWith("en");
+  const labels = whatsappDraftLabels[en ? "en" : "ar"];
+  const mode = useWhatsAppMode();
   const [rows, setRows] = useState<Row[]>([]);
   const [logs, setLogs] = useState<UnifiedLogRow[]>([]);
   const [conversations, setConversations] = useState<WhatsAppConversation[]>([]);
@@ -229,6 +239,22 @@ export default function MessagesCenter() {
   async function sendUnifiedMessage() {
     setBusyId("composer");
     try {
+      if (composer.channel === "whatsapp") {
+        if (!tenantId) throw new Error(labels.waSettingsError);
+        const link = composer.shortLink.trim();
+        const body = link && !composer.body.includes(link) ? [composer.body, link].filter(Boolean).join("\n") : composer.body;
+        const result = await withWhatsAppWindow(mode, intent => {
+          intent.tenantId = tenantId;
+          return dispatchMessage({ channel: "whatsapp", whatsapp: intent, body, recipientPhone: composer.phone,
+            templateType: composer.template, shortLink: link || null, workOrderId, claimId, invoiceId: composerInvoiceId });
+        });
+        if (!isWhatsAppDraft(result)) {
+          if (["sent", "read", "delivered"].includes(result.status || "")) toast.success(en ? "Message accepted by WhatsApp" : "قبل واتساب الرسالة");
+          else toast.info(en ? "Check message history for confirmation." : "راجع سجل الرسائل لتأكيد الإرسال.");
+          await load();
+        }
+        return;
+      }
       const payload = {
         channel: composer.channel,
         template_type: composer.template,
@@ -259,18 +285,11 @@ export default function MessagesCenter() {
   async function send(r: Row) {
     setBusyId(r.id);
     try {
-      const { data, error } = await supabase.functions.invoke("send-customer-notification", {
-        body: { notification_id: r.id },
-      });
-      if (error) throw error;
-      if ((data as any)?.wa_url) {
-        window.open((data as any).wa_url, "_blank");
-        toast.success("تم فتح واتساب");
-      } else if ((data as any)?.ok) {
-        toast.success("تم الإرسال ✅");
-      } else {
-        toast.error((data as any)?.error || "فشل الإرسال");
-      }
+      if (!tenantId) throw new Error(labels.waSettingsError);
+      const result = r.channel === "whatsapp"
+        ? await withWhatsAppWindow(mode, intent => dispatchSavedNotification(r.id, tenantId, mode, r, intent))
+        : await dispatchSavedNotification(r.id, tenantId, mode, r);
+      if (!isWhatsAppDraft(result)) toast.success(en ? "Notification sent" : "تم إرسال الإشعار");
     } catch (e: any) {
       toast.error(e.message || "خطأ");
     } finally {
@@ -370,10 +389,11 @@ export default function MessagesCenter() {
         <div className="flex gap-2 mt-3 flex-wrap">
           <Button onClick={sendUnifiedMessage} disabled={busyId === "composer"} className="gap-2">
             {busyId === "composer" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send size={14} />}
-            {composer.channel === "phone" ? "تسجيل الاتصال" : "إرسال"}
+            {composer.channel === "whatsapp" && mode === "manual" ? labels.openChat : composer.channel === "phone" ? "تسجيل الاتصال" : en ? "Send" : "إرسال"}
           </Button>
           <span className="text-xs text-muted-foreground self-center">
-            يمنع التكرار خلال دقيقتين، وتذكير الدفع خلال 24 ساعة.
+            {composer.channel === "whatsapp" && mode === "manual" ? labels.manualHint
+              : en ? "Duplicate messages are limited to one per two minutes and payment reminders to one per day." : "يمنع التكرار خلال دقيقتين، وتذكير الدفع خلال 24 ساعة."}
           </span>
         </div>
       </Card>
@@ -523,7 +543,7 @@ export default function MessagesCenter() {
                   <div className="flex gap-2 flex-wrap">
                     <Button size="sm" onClick={() => send(r)} disabled={busyId === r.id}>
                       {busyId === r.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send size={12} />}
-                      {r.status === "sent" ? " إعادة إرسال" : " إرسال"}
+                      {r.channel === "whatsapp" && mode === "manual" ? labels.openChat : r.status === "sent" ? " إعادة إرسال" : " إرسال"}
                     </Button>
                     {r.job_order_id && (
                       <Button size="sm" variant="outline" onClick={() => nav(`/work-orders/${r.job_order_id}`)}>

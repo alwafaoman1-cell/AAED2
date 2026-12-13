@@ -376,6 +376,7 @@ export default function PdfPreviewDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        hideCloseButton={!allowShare && !allowDataExport}
         className={`bg-card border-border p-0 gap-0 flex flex-col ${
           fullscreen ? "max-w-[100vw] w-[100vw] h-[100vh] rounded-none" : "max-w-5xl w-[95vw] h-[90vh]"
         }${documentOptions ? " [&>button]:hidden" : ""}`}

@@ -9,6 +9,7 @@ interface ElectronicSignaturePadProps {
   description?: string;
   disabled?: boolean;
   compactOutput?: boolean;
+  requireStroke?: boolean;
   clearLabel?: string;
   savedLabel?: string;
   emptyLabel?: string;
@@ -21,12 +22,14 @@ export default function ElectronicSignaturePad({
   description = "وقّع داخل المربع باستخدام الإصبع أو الفأرة.",
   disabled = false,
   compactOutput = false,
+  requireStroke = false,
   clearLabel = "مسح التوقيع",
   savedLabel = "تم التقاط التوقيع وسيُحفظ عند تجهيز الورقة.",
   emptyLabel = "التوقيع مطلوب قبل تجهيز ورقة التسليم.",
 }: ElectronicSignaturePadProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
+  const strokeStart = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -37,6 +40,7 @@ export default function ElectronicSignaturePad({
     const image = new Image();
     image.onload = () => context.drawImage(image, 0, 0, canvas.width, canvas.height);
     image.src = value;
+    return () => { image.onload = null; };
   }, [value]);
 
   const point = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -53,6 +57,7 @@ export default function ElectronicSignaturePad({
     const context = event.currentTarget.getContext("2d");
     if (!context) return;
     const position = point(event);
+    strokeStart.current = position;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     context.strokeStyle = "#0f172a";
     context.lineWidth = 3;
@@ -68,6 +73,8 @@ export default function ElectronicSignaturePad({
     const context = event.currentTarget.getContext("2d");
     if (!context) return;
     const position = point(event);
+    const startPoint = strokeStart.current;
+    if (startPoint && Math.hypot(position.x - startPoint.x, position.y - startPoint.y) >= 3) strokeStart.current = null;
     context.lineTo(position.x, position.y);
     context.stroke();
   };
@@ -76,6 +83,7 @@ export default function ElectronicSignaturePad({
     const canvas = canvasRef.current;
     if (!drawingRef.current || !canvas || disabled) return;
     drawingRef.current = false;
+    if (requireStroke && strokeStart.current) return;
     if (!compactOutput) {
       onChange(canvas.toDataURL("image/png"));
       return;

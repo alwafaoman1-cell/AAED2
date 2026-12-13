@@ -1,10 +1,12 @@
 // Unified helper: upload a PDF blob to Storage, then send/share via WhatsApp.
-// All sending is performed by the unified-message-send Edge Function.
+// A manual chat carries a signed link. Direct provider sends retain the PDF attachment.
 
 import { supabase } from "@/integrations/supabase/client";
 import { generatePdfFromHtml, DEFAULT_MARGINS } from "@/lib/htmlToPdf";
 import { normalizePhone } from "@/lib/phoneUtils";
 import { sendUnifiedMessage } from "@/lib/messaging/messagingService";
+import { whatsAppText, type WhatsAppIntent } from "@/lib/messaging/whatsappDraft";
+import { readWhatsAppMode } from "@/lib/messaging/whatsappMode";
 
 const BUCKET = "invoices-pdf";
 const SIGNED_TTL = 60 * 60 * 24 * 30; // 30 days
@@ -73,8 +75,9 @@ export async function sendPdfViaMetaCloud(args: {
   const to = normalizePhone(args.to);
   if (!to) return { ok: false, error: "invalid_phone" };
   try {
-    await sendUnifiedMessage({
+    const result = await sendUnifiedMessage({
       channel: "whatsapp",
+      whatsapp: { expectedMode: "provider" },
       recipientPhone: to,
       body: args.caption || args.fileName,
       messageType: "document",
@@ -89,24 +92,22 @@ export async function sendPdfViaMetaCloud(args: {
         storagePath: args.storagePath,
       }],
     });
-    return { ok: true };
+    return ["sent", "delivered", "read"].includes(result.status || "") ? { ok: true }
+      : { ok: false, error: whatsAppText("راجع سجل الرسائل لتأكيد الإرسال.", "Check message history for confirmation.") };
   } catch (e: any) {
     return { ok: false, error: e?.message || "network_error" };
   }
 }
 
 /** Open wa.me composer with caption + signed URL appended. */
-export function openWhatsAppShareLink(args: { phone?: string; caption?: string; pdfUrl: string }) {
-  if (!args.phone) throw new Error("رقم الهاتف مطلوب للإرسال الآمن");
-  return sendPdfViaMetaCloud({
-    to: args.phone,
-    pdfUrl: args.pdfUrl,
-    fileName: "document.pdf",
-    caption: args.caption,
-  });
+export function openWhatsAppShareLink(args: { phone?: string; caption?: string; pdfUrl: string }, intent: WhatsAppIntent = {}) {
+  if (!args.phone || !/^https:\/\//i.test(args.pdfUrl)) throw new Error(whatsAppText("راجع رقم الهاتف ورابط الملف.", "Check the phone and document link."));
+  return sendUnifiedMessage({ channel: "whatsapp", recipientPhone: args.phone,
+    body: [args.caption?.trim(), args.pdfUrl].filter(Boolean).join("\n"),
+    whatsapp: Object.assign(intent, { expectedMode: "manual" as const }) });
 }
 
-/** End-to-end: upload PDF then send through Meta Cloud Edge Function only. */
+/** Keep the two paths explicit, even for callers without the preview dialog. */
 export async function shareBlobViaWhatsApp(args: {
   blob: Blob;
   fileBaseName: string;
@@ -115,10 +116,15 @@ export async function shareBlobViaWhatsApp(args: {
   caption?: string;
   preferMeta?: boolean;
 }): Promise<{ ok: boolean; channel: "meta" | "wa.me" | "none"; url?: string; error?: string }> {
+  if (!args.phone) return { ok: false, channel: "none", error: "phone_required" };
+  const mode = await readWhatsAppMode();
   const uploaded = await uploadPdfBlob(args.blob, args.fileBaseName, args.subFolder || "shared");
   if (!uploaded?.url) return { ok: false, channel: "none", error: "upload_failed" };
 
-  if (!args.phone) return { ok: false, channel: "none", error: "phone_required" };
+  if (mode === "manual") {
+    await openWhatsAppShareLink({ phone: args.phone, caption: args.caption, pdfUrl: uploaded.url });
+    return { ok: true, channel: "wa.me", url: uploaded.url };
+  }
   const r = await sendPdfViaMetaCloud({
     to: args.phone,
     pdfUrl: uploaded.url,

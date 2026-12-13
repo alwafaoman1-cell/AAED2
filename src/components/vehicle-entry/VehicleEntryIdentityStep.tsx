@@ -22,13 +22,16 @@ const ARRIVAL_METHODS = [
 ] as const;
 type VehicleResult = { id: string; plate_letters?: string; plate_number?: string; plate_country?: string; brand?: string; model?: string; year?: string | number; archived?: boolean; archived_at?: string; deleted_at?: string; customers?: { name?: string } };
 
-export function VehicleEntryIdentityStep({ editor, compact = false }: { editor: VehicleEntryEditor; compact?: boolean }) {
-  const { t } = useTranslation();
+export function VehicleEntryIdentityStep({ editor, compact: compactLayout = false }: { editor: VehicleEntryEditor; compact?: boolean }) {
+  const { t, i18n } = useTranslation();
   const { form, patch, patchCustomer, patchVehicle, patchInsurance, patchDeliveredBy, chooseDeliveredBy,
     deliveryDataSource, setDeliveryDataSource, customerSearch, setCustomerSearch, vehicleSearch, setVehicleSearch,
     customerResults, vehicleResults, selectCustomer, selectVehicle, insuranceEmployees, detail } = editor;
   const [pickedVehicle, setPickedVehicle] = useState<VehicleResult | null>(null);
   const savedEntry = detail.data;
+  const preliminary = editor.isPreliminaryInspection;
+  const completing = editor.isCompletingPhysicalIntake;
+  const compact = compactLayout || preliminary || completing;
   const selectedVehicle = pickedVehicle?.id === form.vehicle_id ? pickedVehicle : savedEntry?.vehicle;
   const center = editor.visit?.data;
   const stage = center?.operationalStage || center?.stage;
@@ -38,17 +41,24 @@ export function VehicleEntryIdentityStep({ editor, compact = false }: { editor: 
   const locationLabel = location === "داخل الورشة" || location === "in_workshop" ? t("vehicleIntakeWizard.inside")
     : location === "مع العميل" || location === "with_customer" ? t("vehicleIntakeWizard.withCustomer") : location || t("vehicleIntakeWizard.views.locationUnconfirmed");
 
+  const observationFields = <>
+    <Field label={t(preliminary ? "vehicleIntakeWizard.preliminary.date" : "vehicleIntakeWizard.arrivalDate")}><Input type="date" value={form.arrival_date} onChange={(e) => patch({ arrival_date: e.target.value })} /></Field>
+    <Field label={t(preliminary ? "vehicleIntakeWizard.preliminary.time" : "vehicleIntakeWizard.arrivalTime")}>
+      <Input type="time" value={form.condition.arrival_time_precision === "date_only" ? "" : form.arrival_time} onChange={(e) => {
+        if (e.target.value || form.condition.arrival_time_precision !== "date_only") {
+          patch({ arrival_time: e.target.value, condition: { ...form.condition, arrival_time_precision: "minute" } });
+        }
+      }} />
+      {form.condition.arrival_time_precision === "date_only" && <p className="text-xs text-muted-foreground">{vehicleEntryArrivalTime({ vehicle_condition: form.condition })}</p>}
+    </Field>
+  </>;
+  const confirmedAt = savedEntry?.vehicle_condition?.arrival_confirmation_at;
+  const actualArrival = confirmedAt && Number.isFinite(Date.parse(confirmedAt))
+    ? new Intl.DateTimeFormat(i18n.language.startsWith("en") ? "en-GB" : "ar-OM", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Muscat" }).format(new Date(confirmedAt))
+    : "—";
   const arrivalFields = (
       <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-        <Field label={t("vehicleIntakeWizard.arrivalDate")}><Input type="date" value={form.arrival_date} onChange={(e) => patch({ arrival_date: e.target.value })} /></Field>
-        <Field label={t("vehicleIntakeWizard.arrivalTime")}>
-          <Input type="time" value={form.condition.arrival_time_precision === "date_only" ? "" : form.arrival_time} onChange={(e) => {
-            if (e.target.value || form.condition.arrival_time_precision !== "date_only") {
-              patch({ arrival_time: e.target.value, condition: { ...form.condition, arrival_time_precision: "minute" } });
-            }
-          }} />
-          {form.condition.arrival_time_precision === "date_only" && <p className="text-xs text-muted-foreground">{vehicleEntryArrivalTime({ vehicle_condition: form.condition })}</p>}
-        </Field>
+        {completing ? <Field label={t("vehicleIntakeWizard.preliminary.actualArrival")}><Input value={actualArrival} readOnly /></Field> : observationFields}
         {!compact && <Field label={t("vehicleIntakeWizard.views.arrivalMethod")}>
           <Select value={form.arrival_method} onValueChange={(value) => { const method = ARRIVAL_METHODS.find((item) => item.value === value); if (method) chooseDeliveredBy(method.type); }}>
             <SelectTrigger aria-label={t("vehicleIntakeWizard.views.arrivalMethod")}><SelectValue /></SelectTrigger>
@@ -127,7 +137,7 @@ export function VehicleEntryIdentityStep({ editor, compact = false }: { editor: 
         {vehicleSearchFields}
       </EntryDisclosure> : vehicleSearchFields}
       <PlateInput key={form.vehicle_id || "new"} value={[form.vehicle.plate_letters, form.vehicle.plate_number].filter(Boolean).join(" ")} defaultCountry={form.vehicle.plate_country} onChange={() => undefined} onPartsChange={(parts) => patchVehicle({ plate_letters: parts.letters, plate_number: parts.digits, plate_country: parts.country })} showCountry checkDuplicate={!form.vehicle_id} />
-      <VehicleMakeModelPicker make={form.vehicle.make} model={form.vehicle.model} plate={[form.vehicle.plate_letters, form.vehicle.plate_number].filter(Boolean).join(" ")} year={form.vehicle.year} color={form.vehicle.color} vin={form.vehicle.vin} hideFields={["plate"]} onChange={(next) => patchVehicle({ make: next.make ?? form.vehicle.make, model: next.model ?? form.vehicle.model, year: next.year ?? form.vehicle.year, color: next.color ?? form.vehicle.color, vin: next.vin ?? form.vehicle.vin })} />
+      <VehicleMakeModelPicker make={form.vehicle.make} model={form.vehicle.model} plate={[form.vehicle.plate_letters, form.vehicle.plate_number].filter(Boolean).join(" ")} year={form.vehicle.year} color={form.vehicle.color} vin={form.vehicle.vin} hideFields={preliminary ? ["plate", "color", "vin"] : ["plate"]} onChange={(next) => patchVehicle({ make: next.make ?? form.vehicle.make, model: next.model ?? form.vehicle.model, year: next.year ?? form.vehicle.year, color: next.color ?? form.vehicle.color, vin: next.vin ?? form.vehicle.vin })} />
       {compact ? <EntryDisclosure title={t("supervisorEntry:intakeExtras")}>
         <div className="grid gap-3 sm:grid-cols-2">{vehicleExtras()}</div>
       </EntryDisclosure> : <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -161,7 +171,8 @@ export function VehicleEntryIdentityStep({ editor, compact = false }: { editor: 
     {form.insurance.is_insurance_related && (compact
       ? <EntryDisclosure title={t("vehicleIntakeWizard.insuranceTitle")}>{insuranceFields}</EntryDisclosure>
       : <Section title={t("vehicleIntakeWizard.insuranceTitle")}>{insuranceFields}</Section>)}
-    <Section title={t("vehicleIntakeWizard.deliveredBy")}>
+    {preliminary && <Section title={t("vehicleIntakeWizard.preliminary.timing")}><div className="grid gap-3 sm:grid-cols-2">{observationFields}</div></Section>}
+    {!preliminary && <Section title={t("vehicleIntakeWizard.deliveredBy")}>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">{([{ type: "owner", key: "customerBrought", Icon: UserRound }, { type: "driver", key: "driver", Icon: CarFront }, { type: "tow", key: "tow", Icon: Truck }] as const).map(({ type, key, Icon }) => <Button key={type} type="button" aria-pressed={form.delivered_by.delivery_type === type} variant={form.delivered_by.delivery_type === type ? "default" : "outline"} onClick={() => chooseDeliveredBy(type)} className="h-auto min-h-11 gap-2 whitespace-normal py-2 text-start"><Icon size={16} aria-hidden="true" />{t(`vehicleIntakeWizard.${key}`)}</Button>)}</div>
       {!compact && form.delivered_by.delivery_type === "owner" && <p className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">{t("vehicleIntakeWizard.views.visitorDetailsHint")}</p>}
       {form.delivered_by.delivery_type !== "owner" && <Field label={t("vehicleIntakeWizard.views.personSource")}><Select value={deliveryDataSource === "owner" ? "customer" : deliveryDataSource} onValueChange={(source) => { if (source !== "manual" && source !== "customer") return; setDeliveryDataSource(source); if (source === "customer") patchDeliveredBy({ full_name: form.customer.name, phone: form.customer.phone, id_number: form.customer.id_number }); }}>
@@ -179,7 +190,8 @@ export function VehicleEntryIdentityStep({ editor, compact = false }: { editor: 
           </EntryDisclosure> : <Field label={t("vehicleIntakeWizard.notes")}><Textarea rows={2} value={form.delivered_by.notes} onChange={(e) => patchDeliveredBy({ notes: e.target.value })} /></Field>}
         </div>
       </div>
-    </Section>
-    {compact && <EntryDisclosure title={t("vehicleIntakeWizard.arrival")}>{arrivalFields}</EntryDisclosure>}
+    </Section>}
+    {completing ? <Section title={t("vehicleIntakeWizard.arrival")}>{arrivalFields}</Section>
+      : compact && !preliminary && <EntryDisclosure title={t("vehicleIntakeWizard.arrival")}>{arrivalFields}</EntryDisclosure>}
   </>;
 }

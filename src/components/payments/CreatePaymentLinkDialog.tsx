@@ -9,6 +9,7 @@ import { CreditCard, Copy, MessageCircle, Mail, Loader2, ExternalLink, CheckCirc
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 
 type Gateway = "stripe" | "thawani" | "myfatoorah" | "paytabs" | "tap";
 const LABELS: Record<Gateway, string> = {
@@ -93,7 +94,8 @@ export default function CreatePaymentLinkDialog(props: Props) {
     if (!link) return;
     const msg = `مرحباً ${props.customerName}،\nرابط دفع فاتورتك ${props.sourceReference || ""} بقيمة ${props.amount} ${props.currency || "OMR"}:\n${link.url}\nشكراً — ورشة الوفاء`;
     try {
-      await sendWhatsAppMessage({ message: msg, phone: props.customerPhone, recipientName: props.customerName, recipientType: "customer" });
+      const result = await sendWhatsAppMessage({ message: msg, phone: props.customerPhone, recipientName: props.customerName, recipientType: "customer" });
+      if (isWhatsAppDraft(result)) return;
       toast.success("تم إرسال رابط الدفع عبر واتساب");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر إرسال الرابط");

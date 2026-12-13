@@ -11,10 +11,21 @@ export interface VehiclePortalRelease {
   released_at?: string; signer_name?: string; signed_at?: string; signature_data_url?: string;
   recipient_name?: string; digest?: string; form_data?: Partial<InspectionReleaseForm>;
 }
+export interface VehiclePortalDamageMark {
+  mark_number: number;
+  damage_type: string | null;
+  vehicle_part: string | null;
+  description: string | null;
+  expected_action: string | null;
+  x: number | null;
+  y: number | null;
+}
 export interface VehiclePortalEntry {
   id: string; entry_number: string; revision: number; arrival_date: string; arrival_time: string;
+  vehicle_condition?: { preliminary_inspection: true; arrival_confirmation_at: string | null } | null;
   running_status?: "running" | "not_running" | "unknown"; mileage?: number | null;
   condition?: string; notes?: string; new_damage?: boolean | null; new_damage_notes?: string; review_reason?: string;
+  visible_damage?: string | null; fuel_level?: string | null; damage_marks?: VehiclePortalDamageMark[];
   declaration_ar?: string; declaration_en?: string;
   signed: boolean; signer_name?: string; signed_at?: string; signature_data_url?: string;
   signer_id_number?: string; signature_id?: string; receipt_id?: string;
@@ -44,7 +55,7 @@ export class VehiclePortalError extends Error {
 function portalError(error: unknown) {
   const message = typeof error === "string" ? error : String((error as { message?: string })?.message || "");
   const code = /expired/i.test(message) ? "expired" : /disabled|revoked|paused/i.test(message) ? "disabled"
-    : /order_changed|release_changed|revision_changed|already_signed|stale/i.test(message) ? "changed" : /signer_(?:id|name)_required|invalid_signer_identity|invalid_signer_name/i.test(message) ? "identity" : /plate|credential|attempt|rate.limit|locked/i.test(message) ? "credentials" : /session|unlock|unauthorized|portal_access_required/i.test(message) ? "session"
+    : /order_changed|release_changed|revision_changed|delivery_changed|already_signed|stale/i.test(message) ? "changed" : /signer_(?:id|name)_required|invalid_signer_identity|invalid_signer_name/i.test(message) ? "identity" : /plate|credential|attempt|rate.limit|locked/i.test(message) ? "credentials" : /session|unlock|unauthorized|portal_access_required/i.test(message) ? "session"
       : /portal_not_found|portal_invalid|invalid.token|portal_unavailable/i.test(message) ? "unavailable" : "failed";
   return new VehiclePortalError(code);
 }
@@ -54,6 +65,7 @@ async function rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
   if (data && typeof data === "object" && "error" in data) throw portalError(String((data as { error: unknown }).error));
   return data as T;
 }
+export { rpc as callVehiclePortalRpc };
 export function buildUnifiedVehiclePortalUrl(token: string, origin = window.location.origin) {
   return new URL(`/customer/vehicle/${encodeURIComponent(token)}`, origin).toString();
 }
@@ -122,7 +134,7 @@ export async function readVehiclePortalMedia(token: string, session: string, ent
   if (Number(response.data?.unavailable_count) !== 0 || revision != null && response.data?.revision !== revision || !Array.isArray(media) || media.some((item) => !item || typeof item.url !== "string" || !/^https:\/\//i.test(item.url))) throw new VehiclePortalError("failed");
   return media;
 }
-export async function readVehiclePortalDocument(token: string, session: string, entryId: string) {
+export async function readVehiclePortalDocument(token: string, session: string, entryId: string): Promise<IntakeReceiptDocument> {
   const document = await rpc<IntakeReceiptDocument>("customer_vehicle_portal_document", { p_token: token, p_session: session, p_entry_id: entryId });
   if (!document?.entry || !document.receipt || !Number.isInteger(document.revision)) throw new VehiclePortalError("failed");
   // Resolve exactly the signed document's image revision, never a newer mutable intake.

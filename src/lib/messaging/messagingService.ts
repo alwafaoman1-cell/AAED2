@@ -2,6 +2,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { normalizePhone } from "@/lib/phoneUtils";
 import { readSystemPreferences } from "@/lib/systemPreferences";
 import { getFunctionErrorMessage } from "@/lib/functionErrors";
+import { readWhatsAppDispatchScope } from "./whatsappMode";
+import { handOffWhatsAppDraft, whatsAppText, type WhatsAppIntent } from "./whatsappDraft";
 
 export type MessageChannel = "whatsapp" | "email" | "phone";
 export type MessageDirection = "outbound" | "inbound";
@@ -40,6 +42,8 @@ export interface SendUnifiedMessageArgs {
   callNotes?: string;
   followUpAt?: string | null;
   dryRun?: boolean;
+  /** UI context only. Never serialize window handles or callbacks. */
+  whatsapp?: WhatsAppIntent;
 }
 
 export interface SendUnifiedMessageResult {
@@ -95,13 +99,33 @@ export async function sendUnifiedMessage(args: SendUnifiedMessageArgs): Promise<
     ? await normalizeRecipientPhone(args.recipientPhone)
     : "";
   if ((args.channel === "whatsapp" || args.channel === "phone") && !recipientPhone) {
-    throw new Error("رقم الهاتف غير صالح");
+    throw new Error(whatsAppText("رقم الهاتف غير صالح", "Invalid phone number"));
   }
   if (args.channel === "email" && !args.recipientEmail?.trim()) {
     throw new Error("البريد الإلكتروني مطلوب");
   }
 
   const firstAttachment = args.attachments?.[0];
+  if (args.channel === "whatsapp" && !args.dryRun) {
+    const intent = args.whatsapp;
+    const scope = await readWhatsAppDispatchScope(intent?.tenantId).catch(cause => {
+      const disabled = cause instanceof Error && cause.message === "WHATSAPP_DISABLED";
+      throw Object.assign(new Error(disabled
+        ? whatsAppText("واتساب معطّل لهذه الورشة.", "WhatsApp is disabled for this workshop.")
+        : whatsAppText("تعذّر التحقق من طريقة إرسال واتساب. حدّث الصفحة وحاول مجددًا.", "Could not verify WhatsApp settings. Reload and try again.")),
+      { code: disabled ? "WHATSAPP_DISABLED" : "WHATSAPP_MODE_UNAVAILABLE" });
+    });
+    if ((intent?.expectedMode && scope.mode !== intent.expectedMode)
+      || (intent?.userId && scope.userId !== intent.userId) || (intent?.isCurrent && !intent.isCurrent())) {
+      throw Object.assign(new Error(whatsAppText("تغيّرت طريقة الإرسال أو المسودة. حدّث الصفحة وراجع الرسالة.", "The sending method or draft changed. Reload and review the message.")), { code: "WHATSAPP_MODE_CHANGED" });
+    }
+    if (scope.mode === "manual") {
+      if (firstAttachment || (args.messageType && args.messageType !== "text") || args.templateName) {
+        throw new Error(whatsAppText("استخدم مشاركة الرابط لفتح المستند في واتساب.", "Use link sharing to open this document in WhatsApp."));
+      }
+      return handOffWhatsAppDraft({ tenantId: scope.tenantId, userId: scope.userId, phone: recipientPhone, text: args.body || "" }, intent);
+    }
+  }
   const idempotencyKey = args.idempotencyKey || buildMessageIdempotencyKey({
     channel: args.channel,
     recipient: recipientPhone || args.recipientEmail || "",

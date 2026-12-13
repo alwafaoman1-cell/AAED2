@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ from: vi.fn(), getUser: vi.fn(), tenant: vi.fn(), visit: vi.fn(), custody: vi.fn(), portal: vi.fn(), ensure: vi.fn(), release: vi.fn(), review: vi.fn(), send: vi.fn(), queries: [] as Array<{ table: string; calls: Array<[string, ...unknown[]]> }> }));
+const mocks = vi.hoisted(() => ({ from: vi.fn(), getUser: vi.fn(), tenant: vi.fn(), visit: vi.fn(), custody: vi.fn(), portal: vi.fn(), ensure: vi.fn(), approve: vi.fn(), release: vi.fn(), review: vi.fn(), send: vi.fn(), queries: [] as Array<{ table: string; calls: Array<[string, ...unknown[]]> }> }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: mocks.from, auth: { getUser: mocks.getUser } } }));
 vi.mock("@/lib/cloud/createCloudStore", () => ({ getCurrentTenantId: mocks.tenant }));
 vi.mock("@/lib/vehicleVisitLifecycle", () => ({ getVehicleVisitDetail: mocks.visit }));
@@ -8,10 +8,10 @@ vi.mock("@/lib/vehicleEntryService", () => ({ getVehicleEntryPresence: (entry: a
 vi.mock("@/lib/vehicleReviewVisit", () => ({ isVehicleReviewVisit: (entry: any) => Boolean(entry.vehicle_condition?.review_return?.source_handover_id), getReviewVisitContext: mocks.review }));
 vi.mock("@/lib/vehicleInspectionRelease", () => ({ getInspectionReleaseById: mocks.release, inspectionReleaseMissingFields: (form: any) => form.complete === false ? ["pending_action"] : [] }));
 vi.mock("@/lib/vehicleIntakeReceipt", () => ({ getIntakeReceiptContext: mocks.custody }));
-vi.mock("@/lib/unifiedVehiclePortal", () => ({ getVehicleCustomerPortalContext: mocks.portal, ensureVehicleCustomerPortal: mocks.ensure, buildUnifiedVehiclePortalUrl: (token: string) => `https://example.invalid/customer/vehicle/${token}` }));
+vi.mock("@/lib/unifiedVehiclePortal", () => ({ getVehicleCustomerPortalContext: mocks.portal, ensureVehicleCustomerPortal: mocks.ensure, approveVehicleCustomerPortalDelivery: mocks.approve, buildUnifiedVehiclePortalUrl: (token: string) => `https://example.invalid/customer/vehicle/${token}` }));
 vi.mock("@/lib/systemPreferences", () => ({ readSystemPreferences: async () => ({ defaultCountryCode: "968" }) }));
 vi.mock("@/lib/messaging/messagingService", () => ({ sendUnifiedMessage: mocks.send }));
-import { CUSTOMER_MESSAGE_KINDS, listVehicleCustomerMessageLogs, loadVehicleCustomerMessageContext, prepareVehicleCustomerMessage, sendVehicleCustomerMessage, vehicleCustomerMessageAvailability, vehicleCustomerMessagePrefix, verifyVehicleCustomerMessageDraft, type VehicleCustomerMessageKind } from "@/lib/messaging/vehicleCustomerMessages";
+import { CUSTOMER_MESSAGE_KINDS, approveVehicleDeliveryAndPrepareMessage, listVehicleCustomerMessageLogs, loadVehicleCustomerMessageContext, prepareVehicleCustomerMessage, sendVehicleCustomerMessage, vehicleCustomerMessageAvailability, vehicleCustomerMessagePrefix, verifyVehicleCustomerMessageDraft, type VehicleCustomerMessageKind } from "@/lib/messaging/vehicleCustomerMessages";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const tenant = id(1), entryId = id(2), customerId = id(3), vehicleId = id(4), claimId = id(5), orderId = id(6), actorId = id(7);
@@ -224,6 +224,81 @@ describe("customer message case eligibility and protected portal", () => {
     const current = await context(); expect(current.finalDeliveryApproved).toBe(false);
     expect(vehicleCustomerMessageAvailability(current, "delivery_documents").reason).toBe("MANAGER_APPROVAL_REQUIRED");
     expect(vehicleCustomerMessageAvailability(current, "follow_up").reason).toBe("MANAGER_APPROVAL_REQUIRED");
+  });
+});
+
+describe("customer delivery visibility approval and preview", () => {
+  beforeEach(() => {
+    delivered(); profile.role = "manager"; portal.pending_handover_id = visit.handovers[0].id;
+    mocks.approve.mockReset().mockImplementation(async () => {
+      portal.pending_handover_id = null;
+      return clone(portal);
+    });
+  });
+  it("keeps normal preview read-only and prepares the existing protected link after explicit approval", async () => {
+    const pending = await context();
+    await expect(prepareVehicleCustomerMessage(entryId, "delivery_documents", "en", tenant)).rejects.toMatchObject({ code: "CUSTOMER_MESSAGE_MANAGER_APPROVAL_REQUIRED" });
+    expect(mocks.approve).not.toHaveBeenCalled();
+    const draft = await approveVehicleDeliveryAndPrepareMessage(pending, "delivery_documents", "en", () => true);
+    expect(mocks.approve).toHaveBeenCalledExactlyOnceWith(entryId);
+    expect(mocks.portal.mock.invocationCallOrder.some(call => call > mocks.approve.mock.invocationCallOrder[0])).toBe(true);
+    expect(draft.context).toMatchObject({ entryId, handoverId: id(30), finalDeliveryApproved: true });
+    expect(draft.body).toContain(`https://example.invalid/customer/vehicle/${portal.token}`);
+    expect(draft.url).toBe(`https://example.invalid/customer/vehicle/${portal.token}#delivery=${id(30)}`);
+    expect(draft.body).toContain(draft.url);
+    await expect(verifyVehicleCustomerMessageDraft(draft)).resolves.toMatchObject({ handoverId: id(30) });
+    await expect(verifyVehicleCustomerMessageDraft({ ...draft, url: draft.url.split("#")[0] })).rejects.toThrow();
+    const other = await prepareVehicleCustomerMessage(entryId, "follow_up", "ar", tenant);
+    expect(other.url).not.toContain("#delivery");
+    expect(draft.idempotencyKey).toBe(`${vehicleCustomerMessagePrefix(pending)}delivery_documents:${id(30)}`);
+    expect(mocks.ensure).not.toHaveBeenCalled(); expect(mocks.send).not.toHaveBeenCalled();
+  });
+  it.each(["supervisor", "insurance"])("rechecks current authority before a %s can approve", async role => {
+    const pending = await context(); profile.role = role;
+    await expect(approveVehicleDeliveryAndPrepareMessage(pending, "delivery_documents", "en", () => true)).rejects.toThrow();
+    expect(mocks.approve).not.toHaveBeenCalled(); expect(mocks.send).not.toHaveBeenCalled();
+  });
+  it.each(["changed handover", "changed manager", "portal paused", "closed dialog", "unrelated template"])("avoids approval on %s", async change => {
+    const pending = await context();
+    if (change === "changed handover") { visit.handovers[0].id = id(31); portal.pending_handover_id = id(31); }
+    if (change === "changed manager") {
+      profile.user_id = id(32);
+      mocks.getUser.mockResolvedValue({ data: { user: { id: profile.user_id } }, error: null });
+    }
+    if (change === "portal paused") portal.enabled = false;
+    const kind = change === "unrelated template" ? "portal" : "delivery_documents";
+    await expect(approveVehicleDeliveryAndPrepareMessage(pending, kind, "en", () => change !== "closed dialog")).rejects.toThrow();
+    expect(mocks.approve).not.toHaveBeenCalled(); expect(mocks.send).not.toHaveBeenCalled();
+  });
+  it.each(["wrong pending id", "missing pending id", "multiple handovers", "wrong owner"])("blocks an ambiguous approval for %s", async change => {
+    if (change === "wrong pending id") portal.pending_handover_id = id(32);
+    if (change === "missing pending id") delete portal.pending_handover_id;
+    if (change === "multiple handovers") visit.handovers.push({ ...visit.handovers[0], id: id(33) });
+    if (change === "wrong owner") entry.vehicle = { id: vehicleId, customer_id: id(34) };
+    const pending = await context();
+    expect(pending.canApproveDelivery).toBe(false);
+    await expect(approveVehicleDeliveryAndPrepareMessage(pending, "delivery_documents", "ar", () => true)).rejects.toThrow();
+    expect(mocks.approve).not.toHaveBeenCalled(); expect(mocks.send).not.toHaveBeenCalled();
+  });
+  it("uses the protected portal created by the approval RPC when no link exists yet", async () => {
+    const created = { ...portal, pending_handover_id: null };
+    portal = null;
+    mocks.approve.mockImplementationOnce(async () => { portal = created; return clone(created); });
+    const draft = await approveVehicleDeliveryAndPrepareMessage(await context(), "delivery_documents", "ar", () => true);
+    expect(draft.url).toContain(created.token);
+    expect(mocks.approve).toHaveBeenCalledExactlyOnceWith(entryId);
+    expect(mocks.ensure).not.toHaveBeenCalled(); expect(mocks.send).not.toHaveBeenCalled();
+  });
+  it("does not preview if a successful approval response is not confirmed by a fresh read", async () => {
+    mocks.approve.mockResolvedValueOnce({ ...portal, pending_handover_id: null });
+    await expect(approveVehicleDeliveryAndPrepareMessage(await context(), "delivery_documents", "ar", () => true)).rejects.toThrow();
+    expect(mocks.approve).toHaveBeenCalledExactlyOnceWith(entryId); expect(mocks.send).not.toHaveBeenCalled();
+  });
+  it("previews without a duplicate write when the same handover was approved in another session", async () => {
+    const pending = await context(); portal.pending_handover_id = null;
+    const draft = await approveVehicleDeliveryAndPrepareMessage(pending, "delivery_documents", "ar", () => true);
+    expect(draft.context.finalDeliveryApproved).toBe(true); expect(draft.body).toContain("محضر التسليم النهائي");
+    expect(mocks.approve).not.toHaveBeenCalled(); expect(mocks.send).not.toHaveBeenCalled();
   });
 });
 

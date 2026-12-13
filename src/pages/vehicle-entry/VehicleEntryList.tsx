@@ -37,6 +37,7 @@ import { workshopDateTime } from "@/lib/workshopDateTime";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useVehicleLabelSelection } from "@/hooks/useVehicleLabelSelection";
 import { VehicleEntryLabelActions } from "@/components/vehicle-entry/VehicleEntryLabelActions";
+import { isQueryDatabaseTimeout } from "@/lib/queryRetry";
 import "./vehicleWorkshopPrint.css";
 const VehicleVisitQuickActionDialog=lazy(()=>import('./VehicleVisitQuickActionDialog').then(m=>({default:m.VehicleVisitQuickActionDialog})));
 
@@ -87,11 +88,12 @@ export default function VehicleEntryList() {
   const scopeKey = JSON.stringify([profile?.tenant_id, activeTab, filters, pageSize]);
   const page = pageState.key === scopeKey ? pageState.page : 1;
   const setPage = (value: number) => setPageState({ key: scopeKey, page: value });
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["vehicle_visit", "center", profile?.tenant_id, activeTab, filters, page, pageSize],
     queryFn: () => listVehicleVisitCenterPage({ tab: activeTab, filters, page, pageSize }),
     enabled: Boolean(profile?.tenant_id),
-    staleTime: 15_000, refetchOnWindowFocus: true, refetchInterval: 60_000,
+    staleTime: 15_000, refetchOnWindowFocus: (query) => !isQueryDatabaseTimeout(query.state.error),
+    refetchInterval: (query) => isQueryDatabaseTimeout(query.state.error) ? 5 * 60_000 : 60_000,
   });
   useEffect(() => {
     if (pageState.key !== scopeKey) {
@@ -165,11 +167,12 @@ export default function VehicleEntryList() {
     setQuickActionRow({ ...row, _centerAction: request });
   }
 
-  function startEntry(purpose: "workshop" | "inspection" | null) {
+  function startEntry(channel: "cash" | "insurance" | null, purpose: "workshop" | "inspection" | null) {
+    setEntryChannel(channel);
     setEntryPurpose(purpose);
-    if (!entryChannel || !purpose) return;
+    if (!channel || !purpose) return;
     setChoosePurposeOpen(false);
-    navigate(`/vehicle-entry/new?channel=${entryChannel}&purpose=${purpose}`);
+    navigate(`/vehicle-entry/new?channel=${channel}&purpose=${purpose}`);
   }
 
   async function exportExcel() {
@@ -249,7 +252,7 @@ export default function VehicleEntryList() {
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">{t("vehicleEntry.subtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2" data-workshop-print-control>
-          <Button onClick={() => { setEntryChannel(null); setEntryPurpose(null); setChoosePurposeOpen(true); }} className="min-h-11 flex-1 gap-2 sm:flex-none"><Plus size={16} aria-hidden="true" /> {t("vehicleEntry.new")}</Button>
+          <Button onClick={() => { setEntryChannel(null); setEntryPurpose(null); setChoosePurposeOpen(true); }} className="min-h-11 flex-1 gap-2 sm:flex-none"><Plus size={16} aria-hidden="true" /> {t("vehicleIntakeWizard.preliminary.register")}</Button>
           <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 shrink-0 gap-2" aria-label={t("vehicleCenterRefresh.outputActions")}>
             {exporting ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Printer size={16} aria-hidden="true" />}<span className="text-xs sm:text-sm">{t("vehicleCenterRefresh.outputActions")}</span>
           </Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="print:hidden">
@@ -263,11 +266,11 @@ export default function VehicleEntryList() {
       <Dialog open={choosePurposeOpen} onOpenChange={setChoosePurposeOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t("vehicleEntry.choosePurpose")}</DialogTitle>
-            <DialogDescription>{t("vehicleEntry.choosePurposeDescription")}</DialogDescription>
+            <DialogTitle>{t("vehicleIntakeWizard.preliminary.register")}</DialogTitle>
+            <DialogDescription className="sr-only">{t("vehicleIntakeWizard.purposeTitle")}</DialogDescription>
           </DialogHeader>
           <VehicleEntryStartChoices channel={entryChannel} purpose={entryPurpose}
-            onChannelChange={(channel) => { setEntryChannel(channel); setEntryPurpose(null); }} onPurposeChange={startEntry} />
+            onChannelChange={(channel) => startEntry(channel, entryPurpose)} onPurposeChange={(purpose) => startEntry(entryChannel, purpose)} />
         </DialogContent>
       </Dialog>
 
@@ -347,7 +350,10 @@ export default function VehicleEntryList() {
 
       <Card className="min-w-0 overflow-hidden" role="tabpanel" id="vehicle-entry-panel" aria-labelledby={CENTER_LOCATION_TABS.includes(activeTab) ? `vehicle-entry-tab-${activeTab}` : "vehicle-entry-secondary-label"} tabIndex={0}>
         {isLoading ? <div className="min-h-96 space-y-3 p-4 text-muted-foreground" aria-busy="true"><p role="status" className="text-center text-sm"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{t("vehicleEntry.loading")}</p><div aria-hidden="true" className="space-y-3">{Array.from({length:6},(_,index)=><div key={index} className="h-12 animate-pulse rounded-lg bg-muted motion-reduce:animate-none"/>)}</div></div>
-          : error ? <div role="alert" className="p-8 text-center text-destructive">{t("vehicleCenterUpgrade:unavailable")}<p className="mt-2 text-xs">{(error as Error).message}</p></div>
+          : error ? <div role="alert" className="space-y-3 p-8 text-center text-destructive">
+            <p>{t(isQueryDatabaseTimeout(error) ? "vehicleCenterUpgrade:timedOut" : "vehicleCenterUpgrade:unavailable")}</p>
+            <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>{t("vehicleCenterUpgrade:retryLoad")}</Button>
+          </div>
           : renderRows(rows)}
         {!error && !isLoading && data && <div data-workshop-print-control>
           <TablePaginationControls page={page} pageSize={pageSize} totalItems={data.total} onPageChange={setPage} onPageSizeChange={setPageSize} />

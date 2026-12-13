@@ -46,6 +46,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { queryKeys } from "@/lib/queryKeys";
 import { staffStore } from "@/lib/staffStore";
 import { buildPartsRequestMessage, sendWhatsAppAndLog } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 import { fetchInspectionCountsForOrders } from "@/lib/inspectionsStore";
 import { moveToTrash } from "@/lib/trashStore";
 import { canDelete, canEdit } from "@/lib/permissions";
@@ -1229,7 +1230,7 @@ export default function WorkOrders() {
                               kind: "parts_request",
                               recipientName: order.customer,
                               recipientType: "customer",
-                            }).then(() => toast.success("تم الإرسال"))
+                            }).then(result => { if (!isWhatsAppDraft(result)) toast.success("تم الإرسال"); })
                               .catch((error) => toast.error(error?.message || "فشل الإرسال"));
                           }}
                           className="gap-2 cursor-pointer"
@@ -1254,7 +1255,7 @@ export default function WorkOrders() {
                               kind: "custom",
                               recipientName: order.customer,
                               recipientType: "customer",
-                            }).then(() => toast.success("تم الإرسال"))
+                            }).then(result => { if (!isWhatsAppDraft(result)) toast.success("تم الإرسال"); })
                               .catch((error) => toast.error(error?.message || "فشل الإرسال"));
                           }}
                           className="gap-2 cursor-pointer"

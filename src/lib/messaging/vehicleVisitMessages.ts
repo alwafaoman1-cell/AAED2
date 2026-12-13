@@ -10,6 +10,7 @@ import { normalizePhone } from "@/lib/phoneUtils";
 import { readSystemPreferences } from "@/lib/systemPreferences";
 import { isUuid } from "@/lib/uuid";
 import { isVehicleVisitAwaitingArrival } from "@/lib/vehicleVisitIntake";
+import { isWhatsAppDraft, type WhatsAppIntent } from "./whatsappDraft";
 import { sendUnifiedMessage } from "./messagingService";
 import i18n from "@/i18n";
 import "@/lib/i18n/vehicleVisitMessages";
@@ -203,7 +204,7 @@ export async function prepareVehicleVisitMessage(selection: VehicleVisitMessageS
   if (vehicleVisitMessageFingerprint(context) !== vehicleVisitMessageFingerprint(comparable)) fail("STALE");
   return {...buildVehicleVisitMessageDraft(current, kind, language, buildUnifiedVehiclePortalUrl(portal.token)), ...(portal.expires_at ? { expiresAt: portal.expires_at } : {})};
 }
-export async function sendVehicleVisitMessage(draft: VehicleVisitMessageDraft, reviewedBody: string, isCurrent: () => boolean = () => true) {
+export async function sendVehicleVisitMessage(draft: VehicleVisitMessageDraft, reviewedBody: string, isCurrent: () => boolean = () => true, intent: WhatsAppIntent = {}) {
   if (!reviewedBody.trim() || reviewedBody.length > 4000) fail("BODY");
   if (draft.expiresAt && !(Date.parse(draft.expiresAt) > Date.now())) fail("STALE");
   const current = await loadVehicleVisitMessageContext({ entryId: draft.context.entryId || undefined, claimId: draft.context.claimId || undefined }, draft.context.tenantId);
@@ -218,12 +219,13 @@ export async function sendVehicleVisitMessage(draft: VehicleVisitMessageDraft, r
   // Re-run eligibility, preserving the reviewed stable event key.
   buildVehicleVisitMessageDraft(current, draft.kind, draft.language, draft.url);
   const result = await sendUnifiedMessage({ channel: "whatsapp", body: reviewedBody.trim(), recipientPhone: draft.kind==='temporary_release_signature'?current.signatureRelease!.recipientPhone:current.phone,
+    whatsapp: Object.assign(intent, { tenantId: current.tenantId, isCurrent }),
     templateType: `vehicle_visit_${draft.kind}`, idempotencyKey: draft.idempotencyKey,
     customerId: current.customerId, vehicleId: current.vehicleId,
     workOrderId: current.separateFinancialCustomer ? null : current.workOrderId,
     claimId: current.separateFinancialCustomer ? null : current.claimId,
     shortLink: draft.url });
-  if (!result.ok || !["sent", "delivered", "read"].includes(result.status || "")) throw new Error(result.error || "VISIT_MESSAGE_PROVIDER_UNCONFIRMED");
+  if (!result.ok || (!isWhatsAppDraft(result) && !["sent", "delivered", "read"].includes(result.status || ""))) throw new Error(result.error || "VISIT_MESSAGE_PROVIDER_UNCONFIRMED");
   return result;
 }
 export async function listVehicleVisitMessageLogs(context: VehicleVisitMessageContext) {

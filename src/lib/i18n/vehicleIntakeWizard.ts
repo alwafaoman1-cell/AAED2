@@ -8,8 +8,8 @@ const ar={
   title:'دخول واستلام المركبة',editTitle:'تعديل نموذج الزيارة',step:'المرحلة {{current}} من 4',
   stages:['نوع الخدمة والزيارة','العميل والمركبة','الفحص والإقرار الفني','الصور والمراجعة'],
   channelTitle:'اختر نوع الخدمة',insurance:'تأمين',cash:'زبون كاش',channelHint:'يحدد مسار الزيارة دون خلط فواتير الكاش والتأمين.',
-  purposeTitle:'اختر نوع زيارة المركبة',workshop:'دخول للورشة',inspection:'فحص ومعاينة واستلام',
-  workshopHint:'تبقى داخل الورشة حتى تسجيل خروج فعلي.',inspectionHint:'تدخل للفحص؛ تسجل مع العميل بعد تأكيد خروجها مؤقتًا، وليس بمجرد اختيار هذا النوع.',
+  purposeTitle:'اختر نوع تسجيل المركبة',workshop:'دخول الكراج واستلام المركبة',inspection:'معاينة أولية — المركبة مع العميل',
+  workshopHint:'المركبة وصلت فعليًا إلى الكراج. أكمل بيانات استلامها.',inspectionHint:'وثّق الأضرار الظاهرة. تبقى المركبة مع العميل حتى تأكيد وصولها.',
   changeChannel:'تغيير نوع الخدمة',next:'التالي',previous:'السابق',back:'رجوع للمركز',save:'حفظ وتأكيد الدخول',saveEdit:'حفظ التعديلات',draft:'حفظ مسودة',saving:'جارٍ تأكيد الحفظ…',
   customerTitle:'عميل هذه الزيارة',customerHint:'الهاتف وكود العميل يحددان عميل الزيارة. اختيار مركبة قديمة لا يغيّر العميل أو ملكية المركبة.',
   customerSearch:'البحث بالهاتف أو كود العميل',customerName:'اسم العميل',phone:'رقم الهاتف',code:'كود العميل',alternatePhone:'هاتف إضافي',idNumber:'رقم البطاقة',address:'العنوان',notes:'ملاحظات',
@@ -37,7 +37,7 @@ const en:Record<keyof typeof ar,string|string[]>={
   saveBeforeTechnical:'Save the visit changes before opening the separate technical declaration document.',
   sourceReview:'The claim or work order links could not be confirmed. Review is required; no new entry or automatic link was created.',
   title:'Vehicle Entry & Receipt',editTitle:'Edit visit form',step:'Step {{current}} of 4',stages:['Service and visit type','Customer and vehicle','Inspection and technical declaration','Photos and review'],
-  channelTitle:'Choose service channel',insurance:'Insurance',cash:'Cash customer',channelHint:'Keeps the visit channel separate from cash and insurance invoicing.',purposeTitle:'Choose the vehicle visit type',workshop:'Workshop admission',inspection:'Inspection and collection',workshopHint:'Stays in the workshop until an actual exit is recorded.',inspectionHint:'Enters for inspection; customer custody is recorded only after confirming its temporary exit.',changeChannel:'Change service channel',next:'Next',previous:'Previous',back:'Back to center',save:'Save and confirm entry',saveEdit:'Save changes',draft:'Save draft',saving:'Confirming save…',
+  channelTitle:'Choose service channel',insurance:'Insurance',cash:'Cash customer',channelHint:'Keeps the visit channel separate from cash and insurance invoicing.',purposeTitle:'Choose how to register the vehicle',workshop:'Workshop arrival and intake',inspection:'Preliminary inspection — with customer',workshopHint:'The vehicle has physically arrived. Record its intake details.',inspectionHint:'Record visible damage. The vehicle stays with the customer until arrival is confirmed.',changeChannel:'Change service channel',next:'Next',previous:'Previous',back:'Back to center',save:'Save and confirm entry',saveEdit:'Save changes',draft:'Save draft',saving:'Confirming save…',
   customerTitle:'Customer for this visit',customerHint:'Phone and customer code identify the visitor. Selecting an existing vehicle never changes the customer or transfers ownership.',customerSearch:'Search by phone or customer code',customerName:'Customer name',phone:'Phone number',code:'Customer code',alternatePhone:'Additional phone',idNumber:'ID number',address:'Address',notes:'Notes',vehicleTitle:'Vehicle',vehicleSearch:'Search by plate or VIN',existingVehicle:'Use this vehicle',vehicleSelected:'Vehicle selected; visit customer unchanged.',customerSelected:'Customer selected.',clearVehicle:'Clear selection and search again',vehicleHint:'Reuse the same vehicle record without transferring ownership or creating a duplicate.',
   arrival:'Arrival date and time',arrivalDate:'Arrival date',arrivalTime:'Arrival time',receiver:'Receiving employee',bay:'Bay / yard',location:'Actual location',inside:'In workshop',withCustomer:'With customer',centerStatus:'Center stage',newStage:'Arrived vehicles',statusHint:'Stage and custody are controlled by the vehicle center; issuing a document is not vehicle delivery.',insuranceTitle:'Insurance information',insurer:'Insurance company',insuranceOfficer:'Insurance officer',noOfficer:'No officer selected',claimNumber:'Claim number',policyNumber:'Policy number',policeNumber:'Police report number',lpo:'Repair order number',surveyor:'Surveyor name',surveyorPhone:'Surveyor phone',
   deliveredBy:'Person who brought the vehicle',customerBrought:'Customer',driver:'Driver',tow:'Tow truck',personName:'Person name',towCompany:'Towing company',towPlate:'Tow plate',conditionTitle:'Vehicle condition at entry — technical declaration',conditionHint:'One saved technical declaration is linked to this entry and remains available on its normal PDF page.',technicalLink:'Open technical declaration',damageMap:'Damage map and details',damageHint:'Existing marks and contents are preserved across wizard steps.',addDamage:'Add damage',damageNumber:'Damage number',damageType:'Damage type',part:'Part',description:'Description',action:'Expected action',removeDamage:'Remove damage mark',noDamage:'No damage recorded.',
@@ -46,14 +46,44 @@ const en:Record<keyof typeof ar,string|string[]>={
 };
 for(const [language,resources] of [['ar',ar],['en',en]] as const)i18n.addResourceBundle(language,'translation',{vehicleIntakeWizard:resources},true,false);
 
+const preliminaryLabels = {
+  ar: {
+    register: 'تسجيل مركبة', title: 'محضر معاينة أولية', save: 'حفظ المعاينة الأولية',
+    timing: 'وقت المعاينة', date: 'تاريخ المعاينة', time: 'ساعة المعاينة',
+    condition: 'حالة المركبة والأضرار الظاهرة', damage: 'وصف الضرر الظاهر', photos: 'صور المعاينة',
+    scope: 'المركبة بعهدة العميل. يُسجَّل استلام الكراج عند وصول المركبة وإكمال بيانات الاستلام.',
+    pendingApproval: 'بانتظار الموافقة', awaitingArrival: 'بانتظار الوصول',
+    complete: 'استكمال استلام المركبة', completeSave: 'حفظ الاستلام الفعلي',
+    completeHint: 'بيانات المعاينة محفوظة على نفس الزيارة. راجع حالة المركبة وأكمل بيانات استلامها داخل الورشة.',
+    actualArrival: 'وقت الدخول الفعلي', preview: 'معاينة المحضر الأولي', download: 'تنزيل محضر المعاينة',
+  },
+  en: {
+    register: 'Register vehicle', title: 'Preliminary inspection report', save: 'Save preliminary inspection',
+    timing: 'Inspection date and time', date: 'Inspection date', time: 'Inspection time',
+    condition: 'Vehicle condition and visible damage', damage: 'Visible damage description', photos: 'Inspection photos',
+    scope: 'The vehicle remains in customer custody. Workshop intake is recorded when the vehicle arrives and the intake details are completed.',
+    pendingApproval: 'Awaiting approval', awaitingArrival: 'Awaiting arrival',
+    complete: 'Complete vehicle intake', completeSave: 'Save physical intake',
+    completeHint: 'The inspection is saved on this visit. Review the vehicle condition and complete its workshop intake details.',
+    actualArrival: 'Actual workshop arrival', preview: 'Preview preliminary report', download: 'Download preliminary report',
+  },
+};
+for (const [language, labels] of Object.entries(preliminaryLabels)) {
+  i18n.addResourceBundle(language, 'translation', { vehicleIntakeWizard: { preliminary: labels } }, true, false);
+}
+
 for (const [language, resources] of Object.entries({
   ar: {
+    VEHICLE_INTAKE_PRELIMINARY_STATE_INVALID: 'تعذر تأكيد حالة المعاينة من السجل. أعد فتح الزيارة وحاول مجددًا.',
+    VEHICLE_INTAKE_ARRIVAL_REQUIRED: 'سجّل الوصول الفعلي من الزيارة قبل اكتمال الاستلام.',
     VEHICLE_INTAKE_CUSTOMER_UNAVAILABLE: 'العميل المختار لم يعد متاحًا لهذه الورشة. ابحث بالهاتف أو كود العميل واختر السجل الصحيح؛ لم يُحفظ شيء.',
     VEHICLE_INTAKE_CUSTOMER_RESTORE_REQUIRED: 'الهاتف أو الكود مرتبط بعميل محذوف. اطلب استعادته من الإدارة أو اختر عميل الزيارة الصحيح؛ لن ننشئ نسخة مكررة.',
     VEHICLE_INTAKE_CUSTOMER_IDENTITY_CONFLICT: 'الهاتف والكود لا يطابقان العميل المختار. أعد اختيار عميل الزيارة؛ لم نغيّر بيانات العميل السابق.',
     VEHICLE_VISIT_ALREADY_OPEN: 'توجد زيارة مفتوحة لهذه المركبة. افتحها من مركز دورة المركبة وتحقق من حفظ المحاولة السابقة قبل إعادة الإدخال.',
   },
   en: {
+    VEHICLE_INTAKE_PRELIMINARY_STATE_INVALID: 'The inspection status could not be confirmed. Reopen the visit and try again.',
+    VEHICLE_INTAKE_ARRIVAL_REQUIRED: 'Record actual arrival on this visit before completing intake.',
     VEHICLE_INTAKE_CUSTOMER_UNAVAILABLE: 'The selected customer is no longer available in this workshop. Search by phone or customer code and select the correct record. Nothing was saved.',
     VEHICLE_INTAKE_CUSTOMER_RESTORE_REQUIRED: 'This phone or code belongs to a deleted customer. Ask an administrator to restore it or select the correct visitor. No duplicate will be created.',
     VEHICLE_INTAKE_CUSTOMER_IDENTITY_CONFLICT: 'The phone and code do not match the selected customer. Reselect the visitor. The previous customer was not changed.',

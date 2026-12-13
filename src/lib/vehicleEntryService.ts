@@ -17,12 +17,14 @@ import { resolveVehicleMediaUrls } from "@/lib/vehicleMediaUrls";
 import { getTemplateSettings } from "@/lib/pdfGenerator";
 import JsBarcode from "jsbarcode";
 import {workshopDateTime} from "@/lib/workshopDateTime";
-import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
+import { confirmedWorkshopArrival, vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
+import { buildVehiclePreliminaryInspectionHtml } from "@/lib/vehiclePreliminaryInspectionReport";
 import {pdfControlledLabel} from "@/lib/pdfDisplayLabels";
 import { intakeReceiptError } from "@/lib/vehicleIntakeReceiptErrors";
 import { resolveVehicleIntakePresentation } from "@/lib/vehicleIntakePresentation";
 import { readWorkflowRequirementPolicy } from "@/lib/workflowRequirements";
 import { isUuid } from "@/lib/uuid";
+import { needsPhysicalIntakeCompletion, type VehicleIntakeProgress } from "@/lib/vehicleVisitIntake";
 
 type VehicleEntryMediaKind = "entry_photo" | "damage_photo" | "document";
 type VehicleEntrySignatureRole = "delivered_by" | "receiver" | "override";
@@ -133,7 +135,7 @@ export interface VehicleEntryFormState {
     towing_country: string;
     notes: string;
   };
-  condition: {
+  condition: VehicleIntakeProgress & {
     running_status?: VehicleRunningStatus;
     new_damage?: boolean | null;
     new_damage_notes?: string;
@@ -596,6 +598,9 @@ export function formFromVehicleEntry(row: any): VehicleEntryFormState {
   const customerSnapshot = row?.customer_snapshot || {};
   const vehicleSnapshot = row?.vehicle_snapshot || {};
   const insuranceSnapshot = row?.insurance_snapshot || {};
+  const contents = needsPhysicalIntakeCompletion(row)
+    ? { ...base.contents, keys_count: "", fuel_level: "", front_plate: false, rear_plate: false }
+    : base.contents;
   return {
     ...base,
     id: row.id,
@@ -635,7 +640,7 @@ export function formFromVehicleEntry(row: any): VehicleEntryFormState {
     insurance: { ...base.insurance, ...insuranceSnapshot },
     delivered_by: { ...base.delivered_by, ...(row.delivered_by || {}) },
     condition: { ...base.condition, ...(row.vehicle_condition || {}), visit_purpose: getVehicleEntryVisitPurpose(row) || undefined },
-    contents: { ...base.contents, ...(row.vehicle_contents || {}) },
+    contents: { ...contents, ...(row.vehicle_contents || {}) },
     damage_marks: ((row.damage_marks as any[]) || []).map((mark) => ({
       id: mark.id,
       mark_number: mark.mark_number,
@@ -673,7 +678,10 @@ export async function saveVehicleEntry(form: VehicleEntryFormState, _userId?: st
     if (await getCurrentTenantId() !== tenantId) throw new Error(i18n.t("vehicleIntakeWizard.VEHICLE_INTAKE_FORBIDDEN"));
   }
   const phoneChange = customerPhoneEdit(form);
-  if (form.technical_declaration) validateTechnicalDeclarationForm(form.technical_declaration.form);
+  const preliminary = form.condition.preliminary_inspection === true && form.condition.physical_intake_completed !== true
+    && form.condition.visit_purpose === "inspection" && form.vehicle_location === "مع العميل";
+  const technical = preliminary ? undefined : form.technical_declaration;
+  if (technical) validateTechnicalDeclarationForm(technical.form);
   const phone = form.customer.phone.trim() ? toE164(form.customer.phone) : "";
   const plate = normalizeVehiclePlate({ plateNumber: form.vehicle.plate_number, plateLetters: form.vehicle.plate_letters, plateCountry: form.vehicle.plate_country });
   if ((!form.customer_id && !form.customer.customer_code && !isValidE164(phone)) || (phone && !isValidE164(phone))) {
@@ -682,13 +690,14 @@ export async function saveVehicleEntry(form: VehicleEntryFormState, _userId?: st
   const { data, error } = await supabase.rpc("save_vehicle_entry_intake" as any, {
     p_entry_id: form.id || null, p_expected_updated_at: form.updated_at_before_edit || null,
     p_form: { ...form, customer_phone_changed: Boolean(phoneChange), technical_declaration: undefined, updated_at_before_edit: undefined,
+      ...(preliminary ? { delivered_by: {}, contents: {}, arrival_method: "", received_by_name: "", vehicle_location_bay: "" } : {}),
       customer: { ...form.customer, phone },
       vehicle: { ...form.vehicle, plate_number: plate.digits,
         plate_letters: plate.letters, plate_country: plate.country, vin: normalizeVin(form.vehicle.vin) },
       declaration_ar: cleanText(form.declaration_ar) || VEHICLE_ENTRY_DECLARATION_AR,
       declaration_en: cleanText(form.declaration_en) || VEHICLE_ENTRY_DECLARATION_EN },
-    p_technical: form.technical_declaration?.form || null,
-    p_technical_revision: form.technical_declaration?.revision ?? null,
+    p_technical: technical?.form || null,
+    p_technical_revision: technical?.revision ?? null,
   });
   if (error) {
     if (String(error.message).includes("CUSTODY_")) throw intakeReceiptError(error);
@@ -697,7 +706,7 @@ export async function saveVehicleEntry(form: VehicleEntryFormState, _userId?: st
   }
   const result = data as any;
   if (!result?.entry?.id || result.entry.tenant_id !== tenantId || (form.id && result.entry.id !== form.id) ||
-      (form.technical_declaration && !result.technical?.id)) throw new Error(i18n.t("vehicleIntakeWizard.saveFailed"));
+      (technical && !result.technical?.id)) throw new Error(i18n.t("vehicleIntakeWizard.saveFailed"));
   return { ...result.entry, vehicle_technical_declaration: result.technical || null };
 }
 
@@ -1372,6 +1381,7 @@ export function currentVehicleEntrySignatures(entry: any): any[] {
 }
 
 export function buildVehicleEntryHtml(entry: any, language: "ar" | "en" = (i18n.language || "ar").slice(0, 2) === "en" ? "en" : "ar") {
+  if (needsPhysicalIntakeCompletion(entry)) return buildVehiclePreliminaryInspectionHtml(entry, language);
   const english = language === "en";
   const text = (arabicOrBilingual: string, en: string) => english ? en : arabicOrBilingual;
   const intakePresentation = resolveVehicleIntakePresentation(entry, language);
@@ -1394,8 +1404,9 @@ export function buildVehicleEntryHtml(entry: any, language: "ar" | "en" = (i18n.
   const logo = settings.logoUrl ? `<img src="${htmlEscape(settings.logoUrl)}" alt="AL WAFA" />` : `<div class="logo-fallback">AL<br/>WAFA</div>`;
   const stamp = settings.stampUrl ? `<img src="${htmlEscape(settings.stampUrl)}" alt="Company Stamp" />` : "";
   const now = new Date();
-  const arrivalDate = entry.arrival_date || (entry.arrival_at ? String(entry.arrival_at).slice(0, 10) : "");
-  const arrivalTime = vehicleEntryArrivalTime({ ...entry, arrival_time: entry.arrival_time || (entry.arrival_at ? new Date(entry.arrival_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "") }, language);
+  const workshopArrival = confirmedWorkshopArrival(entry);
+  const arrivalDate = workshopArrival?.date || entry.arrival_date || (entry.arrival_at ? String(entry.arrival_at).slice(0, 10) : "");
+  const arrivalTime = workshopArrival?.time.slice(0, 5) || vehicleEntryArrivalTime({ ...entry, arrival_time: entry.arrival_time || (entry.arrival_at ? new Date(entry.arrival_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "") }, language);
   const photoCategories = ["front_view", "rear_view", "right_side", "left_side", "plate_number", "odometer", "vin", "main_damage"];
   const categoryPhoto = new Map<string, any>();
   media.forEach((item) => {

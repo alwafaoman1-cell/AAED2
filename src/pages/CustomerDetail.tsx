@@ -55,6 +55,7 @@ import { canEdit, canDelete } from "@/lib/permissions";
 import { logActivity } from "@/lib/auditLogStore";
 import { toast } from "sonner";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 
 const TAG_LABEL = { vip: "VIP", regular: "عادي", new: "جديد" } as const;
 const TAG_STYLE = {
@@ -278,7 +279,8 @@ export default function CustomerDetail() {
   async function whatsapp() {
     if (!customer.phone) { toast.error("لا يوجد رقم جوال"); return; }
     try {
-      await sendWhatsAppMessage({ message: `مرحباً ${customer.name}، نتواصل معك من ورشة الوفاء.`, phone: customer.phone, recipientName: customer.name, recipientType: "customer" });
+      const result = await sendWhatsAppMessage({ message: `مرحباً ${customer.name}، نتواصل معك من ورشة الوفاء.`, phone: customer.phone, recipientName: customer.name, recipientType: "customer" });
+      if (isWhatsAppDraft(result)) return;
       toast.success("تم إرسال الرسالة");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر إرسال الرسالة");
@@ -373,7 +375,8 @@ export default function CustomerDetail() {
       const a = document.createElement("a");
       a.href = url; a.download = fileName; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
-      await sendWhatsAppMessage({ message: msg, phone: customer.phone, recipientName: customer.name, recipientType: "customer" });
+      const result = await sendWhatsAppMessage({ message: msg, phone: customer.phone, recipientName: customer.name, recipientType: "customer" });
+      if (isWhatsAppDraft(result)) return;
       toast.success("تم تنزيل الملف وإرسال الرسالة عبر واتساب");
     } catch (e: any) {
       toast.error(e?.message || "تعذّر إنشاء الملف");
@@ -832,7 +835,7 @@ export default function CustomerDetail() {
                                 workOrderId: o.id,
                                 recipientName: customer.name,
                                 recipientType: "customer",
-                              }).then(() => toast.success("تم إرسال الرسالة")).catch((error) =>
+                              }).then(result => { if (!isWhatsAppDraft(result)) toast.success("تم إرسال الرسالة"); }).catch((error) =>
                                 toast.error(error instanceof Error ? error.message : "تعذر إرسال الرسالة"))}
                               title="إرسال واتساب"
                               className="p-1 rounded hover:bg-success/10 text-success"><MessageCircle size={12} /></button>

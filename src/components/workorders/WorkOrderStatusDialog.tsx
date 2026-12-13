@@ -6,6 +6,7 @@ import { Check, ChevronLeft, Camera, Image as ImageIcon, Send, Save, Trash2, Loa
 import { WORK_ORDER_STATUSES, normalizeWorkOrderStatus, updateWorkOrderInCloud, type WorkOrder, type StagePhase, type StagePhoto } from "@/lib/workOrdersStore";
 import { toast } from "sonner";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 import WorkOrderClosingReview from "@/components/workorders/WorkOrderClosingReview";
 import { isClosingStatus } from "@/components/workorders/workOrderClosingStatus";
 import { buildCustomerPortalUrl } from "@/lib/customerPortalTokens";
@@ -275,7 +276,7 @@ export default function WorkOrderStatusDialog({ order, open, onOpenChange, cloud
       let text = message.trim();
       const portalUrl = buildCustomerPortalUrl(info.token);
       if (portalUrl) text += `\n\n${en ? "Customer portal" : "بوابة العميل"}: ${portalUrl}\n${en ? "Open it using your vehicle plate number and letters; English letters are accepted." : "افتحها برقم لوحة مركبتك وحروفها، ويمكن كتابة الحروف بالإنجليزية."}`;
-      await sendWhatsAppMessage({
+      const result = await sendWhatsAppMessage({
         message: text,
         phone,
         workOrderId: savedOrderId,
@@ -283,7 +284,9 @@ export default function WorkOrderStatusDialog({ order, open, onOpenChange, cloud
         recipientName: recipient.customer,
         recipientType: "customer",
       });
-      toast.success(label("تم الحفظ والإرسال عبر واتساب", "Saved and sent via WhatsApp"));
+      toast.success(isWhatsAppDraft(result)
+        ? label("حُفظ أمر العمل", "Work order saved")
+        : label("تم الحفظ والإرسال عبر واتساب", "Saved and sent via WhatsApp"));
     } catch (error: any) {
       if (saved) toast.warning(label("حُفظ أمر العمل. تعذر إرسال تحديث واتساب.", "The work order was saved. The WhatsApp update could not be sent."), { description: error?.message });
       else toast.error(error?.message || label("تعذر حفظ حالة أمر العمل", "Could not save the work order status."));

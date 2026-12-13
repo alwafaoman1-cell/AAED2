@@ -18,6 +18,7 @@ import { moveToTrash, registerRestoreHandler } from "@/lib/trashStore";
 import { canDelete, canEdit } from "@/lib/permissions";
 import { toast } from "sonner";
 import { sendWhatsAppMessage } from "@/lib/partsWhatsApp";
+import { isWhatsAppDraft } from "@/lib/messaging/whatsappDraft";
 import { archiveCustomer } from "@/lib/deletePolicy";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
@@ -174,7 +175,8 @@ export default function Customers() {
   async function whatsapp(phone: string) {
     if (!phone) { toast.error("لا يوجد رقم جوال"); return; }
     try {
-      await sendWhatsAppMessage({ message: "مرحباً، نتواصل معك من ورشة الوفاء.", phone, recipientType: "customer" });
+      const result = await sendWhatsAppMessage({ message: "مرحباً، نتواصل معك من ورشة الوفاء.", phone, recipientType: "customer" });
+      if (isWhatsAppDraft(result)) return;
       toast.success("تم إرسال الرسالة");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر إرسال الرسالة");

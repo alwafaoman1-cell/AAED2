@@ -20,6 +20,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import WhatsAppModeSettings from "@/components/settings/WhatsAppModeSettings";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { getFunctionErrorMessage } from "@/lib/functionErrors";
@@ -392,19 +393,21 @@ export default function IntegrationsSettingsPage() {
     }
   }
 
-  if (loading) return <div className="p-6 text-muted-foreground">جارِ تحميل إعدادات التكاملات…</div>;
+  if (loading) return <div className="p-6 text-muted-foreground">{english ? "Loading integrations…" : "جارِ تحميل إعدادات التكاملات…"}</div>;
 
   return (
     <div className="space-y-4 max-w-5xl">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button asChild variant="ghost" size="sm">
-          <Link to="/settings"><ArrowRight size={14} className="ml-1" /> الإعدادات</Link>
+          <Link to="/settings"><ArrowRight size={14} className="me-1 ltr:rotate-180" />{english ? "Settings" : "الإعدادات"}</Link>
         </Button>
         <h1 className="text-xl font-bold flex items-center gap-2">
-          <Plug size={20} className="text-primary" /> التكاملات والمزامنة
+          <Plug size={20} className="text-primary" />{english ? "Integrations and sync" : "التكاملات والمزامنة"}
         </h1>
         <Button variant="outline" className="ms-auto min-h-11" disabled={!!saving || !!testing || emailBusy || emailTesting} onClick={() => void load()}>{english ? "Reload settings" : "إعادة تحميل الإعدادات"}</Button>
       </div>
+
+      <WhatsAppModeSettings />
 
       {loadError && (
         <Card className="p-3 border-warning/30 bg-warning/10 text-sm">

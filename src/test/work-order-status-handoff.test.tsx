@@ -5,11 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkOrder } from "@/lib/workOrdersStore";
 
 const mocks = vi.hoisted(() => ({
+  success: vi.fn(),
   save: vi.fn(), ensure: vi.fn(), send: vi.fn(), warn: vi.fn(), updated: vi.fn(), portal: vi.fn(), resolve: vi.fn(),
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
 vi.mock("sonner", () => ({
-  toast: { warning: mocks.warn, success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  toast: { warning: mocks.warn, success: mocks.success, error: vi.fn(), info: vi.fn() },
 }));
 vi.mock("@/lib/workOrdersStore", () => ({
   WORK_ORDER_STATUSES: ["تحت الفحص", "تحت الإصلاح", "تم التسليم"],
@@ -72,6 +73,20 @@ describe("work-order status and delivery", () => {
     expect(mocks.save.mock.invocationCallOrder[0]).toBeLessThan(mocks.ensure.mock.invocationCallOrder[0]);
     expect(mocks.send).not.toHaveBeenCalled();
     expect(mocks.warn).toHaveBeenCalledWith("The work order was saved. The WhatsApp update could not be sent.", expect.anything());
+  });
+
+  it.each(["draft_opened", "draft_ready", "sent"])("reports the saved order without misreporting a %s handoff", async status => {
+    mocks.ensure.mockResolvedValue({ token: "test" });
+    mocks.send.mockResolvedValue({ ok: true, status });
+    render(<WorkOrderStatusDialog order={order} open onOpenChange={vi.fn()} onUpdated={mocks.updated} />);
+    fireEvent.click(screen.getByRole("button", { name: /Under repair/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save and send" }));
+    await waitFor(() => expect(mocks.updated).toHaveBeenCalledOnce());
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      workOrderId: order.cloudId, phone: order.phone, message: expect.stringContaining("https://example.test/customer/vehicle/test"),
+    }));
+    expect(mocks.success).toHaveBeenCalledExactlyOnceWith(status === "sent" ? "Saved and sent via WhatsApp" : "Work order saved");
+    expect(mocks.warn).not.toHaveBeenCalled();
   });
 
   it("withholds a protected portal link if its reviewed recipient changes during preparation", async () => {

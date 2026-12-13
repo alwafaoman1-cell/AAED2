@@ -4,19 +4,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
-  load: vi.fn(), logs: vi.fn(), availability: vi.fn(), prepare: vi.fn(), verify: vi.fn(), send: vi.fn(), clipboard: vi.fn(),
-  language: "en", translate: (key: string, _options?: Record<string, unknown>) => key,
+  load: vi.fn(), logs: vi.fn(), availability: vi.fn(), prepare: vi.fn(), approve: vi.fn(), verify: vi.fn(), send: vi.fn(), clipboard: vi.fn(),
+  mode: "provider", language: "en", translate: (key: string, _options?: Record<string, unknown>) => key,
   profile: { tenant_id: "11111111-1111-4111-8111-111111111111", user_id: "22222222-2222-4222-8222-222222222222", role: "manager" },
 }));
 vi.mock("react-i18next", async () => {
   const actual = await vi.importActual<typeof import("react-i18next")>("react-i18next");
   return { ...actual, useTranslation: () => ({ i18n: { language: api.language }, t: (key: string, options?: Record<string, unknown>) => api.translate(key, options) }) };
 });
+vi.mock("@/lib/messaging/whatsappMode", () => ({ useWhatsAppMode: () => api.mode }));
 vi.mock("@/contexts/useAuth", () => ({ useAuth: () => ({ profile: api.profile, hasRole: (...roles: string[]) => roles.includes(api.profile.role) }) }));
 vi.mock("@/lib/messaging/vehicleCustomerMessages", () => ({
   CUSTOMER_MESSAGE_KINDS: ["portal", "intake_signature", "intake_documents", "review_signature", "review_documents", "approval", "order_signature", "repair_update", "ready_for_pickup", "temporary_release_signature", "temporary_release_documents", "delivery_documents", "follow_up", "custom"],
   loadVehicleCustomerMessageContext: api.load, listVehicleCustomerMessageLogs: api.logs,
-  vehicleCustomerMessageAvailability: api.availability, prepareVehicleCustomerMessage: api.prepare,
+  vehicleCustomerMessageAvailability: api.availability, prepareVehicleCustomerMessage: api.prepare, approveVehicleDeliveryAndPrepareMessage: api.approve,
   verifyVehicleCustomerMessageDraft: api.verify, sendVehicleCustomerMessage: api.send,
 }));
 
@@ -40,7 +41,7 @@ function makeContext(id = entryId): VehicleCustomerMessageContext {
     claimId: "77777777-7777-4777-8777-777777777777", workOrderId: "88888888-8888-4888-8888-888888888888", approved: true,
     approvalEvent: "2026-11-17T08:00:00Z", legacyApprovalState: "none", workOrderSigned: false, orderAvailable: true,
     workOrderStatus: "in_progress", workOrderUpdatedAt: "2026-11-17T08:00:00Z", readyEvent: "ready-synthetic", repairEvent: "repair-synthetic",
-    handoverId: null, finalDeliveryApproved: false, signatureRelease: null, signedRelease: null,
+    handoverId: null, finalDeliveryApproved: false, canApproveDelivery: false, signatureRelease: null, signedRelease: null,
     portal: { token: "synthetic-customer-token", enabled: true, expires_at: null, customer_name: "Synthetic Customer", vehicle_make: "Test Make", vehicle_model: "Test Model", vehicle_year: 2026 },
     updatedAt: "2026-11-17T08:00:00Z", workflowRevision: 2,
   };
@@ -91,8 +92,23 @@ function selectCase(name: RegExp) {
   fireEvent.click(within(screen.getByRole("group", { name: "Message case" })).getByRole("button", { name }));
 }
 
+async function openPendingDelivery(canApproveDelivery = true) {
+  const handoverId = "99999999-9999-4999-8999-999999999999";
+  context = { ...context, handoverId, stage: "delivered", presence: "with_customer", canApproveDelivery,
+    portal: { ...context.portal!, pending_handover_id: handoverId } };
+  api.availability.mockImplementation((current: VehicleCustomerMessageContext, kind: VehicleCustomerMessageKind) =>
+    kind === "delivery_documents" && !current.finalDeliveryApproved
+      ? { available: false, reason: "MANAGER_APPROVAL_REQUIRED" } : { available: true, reason: null });
+  const view = renderCenter();
+  await waitFor(() => expect(api.logs).toHaveBeenCalled());
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "delivery" } });
+  fireEvent.click(screen.getByRole("button", { name: /^(Final delivery confirmation|تأكيد التسليم النهائي)/ }));
+  return view;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  api.mode = "provider";
   api.language = "en"; api.profile.tenant_id = "11111111-1111-4111-8111-111111111111"; api.profile.user_id = "22222222-2222-4222-8222-222222222222"; api.profile.role = "manager";
   api.translate = (key, options) => String(i18n.t(key, { ...options, lng: api.language, ns: "vehicleCustomerMessages" }));
   context = makeContext();
@@ -169,6 +185,25 @@ describe("vehicle customer WhatsApp center", () => {
     expect(api.prepare).toHaveBeenCalledTimes(1); expect(api.send).not.toHaveBeenCalled();
   });
 
+  it("requires review for manual WhatsApp and never reports a draft as sent", async () => {
+    api.mode = "manual";
+    vi.spyOn(window, "open").mockReturnValue(null);
+    api.send.mockResolvedValueOnce({ ok: true, status: "draft_ready" });
+    const view = renderCenter();
+    await preparePreview();
+    const open = screen.getByRole("button", { name: "Open WhatsApp to send" });
+    expect(open).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: reviewLabel }));
+    expect(open).toBeEnabled();
+    fireEvent.click(open);
+    expect(await screen.findByText(/Draft ready/)).toBeVisible();
+    expect(screen.queryByText(/accepted the message/)).toBeNull();
+    expect(open).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: reviewLabel }));
+    api.mode = "provider"; view.rerender();
+    expect(screen.getByRole("button", { name: "Send WhatsApp message" })).toBeDisabled();
+  });
+
   it("sends only the reviewed body once while a request is in flight", async () => {
     const pending = deferred<{ ok: boolean; status: string }>(); api.send.mockReturnValue(pending.promise);
     renderCenter(); const body = await preparePreview();
@@ -176,7 +211,7 @@ describe("vehicle customer WhatsApp center", () => {
     const send = screen.getByRole("button", { name: "Send WhatsApp message" });
     act(() => { fireEvent.click(send); fireEvent.click(send); });
     expect(api.send).toHaveBeenCalledTimes(1);
-    expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ kind: "portal", recipientName: "Synthetic Customer", recipientPhone: context.phone }), "The exact reviewed customer message", expect.any(Function));
+    expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ kind: "portal", recipientName: "Synthetic Customer", recipientPhone: context.phone }), "The exact reviewed customer message", expect.any(Function), expect.objectContaining({ expectedMode: "provider" }));
     await act(async () => pending.resolve({ ok: true, status: "sent" }));
     expect(await screen.findByText("WhatsApp accepted the message. Delivery and read status appear in Message history when confirmed.")).toBeVisible();
     expect(screen.getByRole("checkbox", { name: reviewLabel })).not.toBeChecked();
@@ -295,6 +330,66 @@ describe("vehicle customer WhatsApp center", () => {
     expect(screen.getByRole("status")).toHaveTextContent("The vehicle must be recorded as ready for pickup and still inside the workshop.");
     expect(screen.getByRole("button", { name: "Prepare preview" })).toBeDisabled();
     expect(api.prepare).not.toHaveBeenCalled(); expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it.each([["manager", "ar"], ["admin", "en"]] as const)("opens a verified preview in the same dialog for %s in %s without sending", async (role, language) => {
+    api.profile.role = role; api.language = language;
+    const pending = deferred<VehicleCustomerMessageDraft>();
+    api.approve.mockReturnValueOnce(pending.promise);
+    const view = await openPendingDelivery();
+    const dialog = screen.getByRole("dialog");
+    const approve = screen.getByRole("button", { name: language === "ar" ? "اعتماد إظهار التسليم النهائي للعميل" : "Approve final delivery for customer viewing" });
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Prepare preview|تجهيز المعاينة/ })).toBeNull();
+    fireEvent.click(approve); fireEvent.click(approve);
+    expect(approve).toBeDisabled();
+    expect(api.approve).toHaveBeenCalledExactlyOnceWith(context, "delivery_documents", language, expect.any(Function));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    context = { ...context, finalDeliveryApproved: true, portal: { ...context.portal!, pending_handover_id: null } };
+    const draft = makeDraft(context, "delivery_documents", language);
+    await act(async () => pending.resolve(draft));
+    expect(await within(dialog).findByRole("textbox", { name: language === "ar" ? "نص الرسالة" : "Message text" })).toHaveValue(draft.body);
+    expect(within(dialog).getByRole("heading", { name: /^(Final delivery confirmation|تأكيد التسليم النهائي)/ })).toHaveFocus();
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: /Send WhatsApp message|إرسال رسالة واتساب/ })).toBeDisabled();
+    expect(view.onOpenChange).not.toHaveBeenCalled();
+    expect(api.prepare).not.toHaveBeenCalled(); expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it.each(["supervisor", "insurance"])("leaves customer visibility approval unavailable to %s", async role => {
+    api.profile.role = role;
+    await openPendingDelivery();
+    expect(screen.getByRole("status")).toHaveTextContent("A manager must approve final delivery");
+    expect(screen.queryByRole("button", { name: /^Approve final delivery/ })).toBeNull();
+    expect(api.approve).not.toHaveBeenCalled(); expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("requires a verified handover even for a manager", async () => {
+    await openPendingDelivery(false);
+    expect(screen.getByRole("status")).toHaveTextContent("check the handover and vehicle owner");
+    expect(screen.queryByRole("button", { name: /^Approve final delivery/ })).toBeNull();
+    expect(api.approve).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dialog open and reloads the visit if approval cannot be confirmed", async () => {
+    api.approve.mockRejectedValueOnce(new Error("readback unavailable"));
+    const view = await openPendingDelivery();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve final delivery/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We could not verify approval");
+    expect(api.load).toHaveBeenCalledTimes(2); expect(screen.queryByRole("textbox")).toBeNull();
+    expect(view.onOpenChange).not.toHaveBeenCalled(); expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("discards a late approval preview after closing the dialog", async () => {
+    const pending = deferred<VehicleCustomerMessageDraft>();
+    api.approve.mockReturnValueOnce(pending.promise);
+    const view = await openPendingDelivery();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve final delivery/ }));
+    const current = api.approve.mock.calls[0][3] as () => boolean;
+    view.rerender({ open: false }); expect(current()).toBe(false);
+    await act(async () => pending.resolve(makeDraft(context, "delivery_documents")));
+    view.rerender({ open: true }); await loaded();
+    expect(screen.queryByRole("textbox")).toBeNull(); expect(api.send).not.toHaveBeenCalled();
   });
 
   it("keeps recorded events and original history read-only", async () => {

@@ -207,6 +207,18 @@ describe("supervisor active-tab loading", () => {
     expect(await screen.findByRole("button", { name: "Overdue vehicles: 22" })).toBeTruthy();
     expect(mocks.page).toHaveBeenNthCalledWith(2, expect.objectContaining({ tab: "overdue", page: 1 }));
   });
+  it("keeps the overdue request idle on a database timeout until the foreground retry succeeds", async () => {
+    mocks.page.mockRejectedValueOnce({ code: "57014", message: "canceling statement due to statement timeout" });
+    renderWorkspace();
+    expect(await screen.findByRole("alert")).toHaveTextContent("exceeded the database time limit");
+    expect(mocks.page).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tab: "active" }));
+    mocks.page.mockImplementation(async ({ tab }) => tab === "active"
+      ? { items: [visit({ entry_number: "ENT-RETRIED" })], total: 1 }
+      : { items: [], total: 2 });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("article", { name: /ENT-RETRIED/ })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Overdue vehicles: 2" })).toBeVisible();
+  });
   it("lets a direct overdue click load without waiting for the recent list", async () => {
     mocks.page.mockImplementation(({ tab }) => tab === "active" ? new Promise(() => {})
       : Promise.resolve({ items: [visit({ entry_number: "ENT-LATE" })], total: 1 }));
