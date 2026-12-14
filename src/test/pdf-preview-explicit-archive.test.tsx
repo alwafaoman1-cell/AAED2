@@ -3,9 +3,9 @@ import { StrictMode, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ generate: vi.fn(), success: vi.fn(), error: vi.fn() }));
+const mocks = vi.hoisted(() => ({ generate: vi.fn(), success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("@/lib/htmlToPdf", () => ({ generatePdfFromHtml: mocks.generate, DEFAULT_MARGINS: {} }));
-vi.mock("sonner", () => ({ toast: { success: mocks.success, error: mocks.error } }));
+vi.mock("sonner", () => ({ toast: { success: mocks.success, error: mocks.error, info: mocks.info } }));
 vi.mock("@/lib/pdfLayoutSettings", () => ({
   buildHtmlWithPageMarginStyle: (html: string) => html,
   detectOrientation: () => "portrait",
@@ -72,6 +72,16 @@ afterEach(() => {
 });
 
 describe("PDF preview requires an explicit command before archiving", () => {
+  it("prints and downloads an already verified estimate without rendering it again", async () => {
+    const blob = new Blob(["%PDF-1.7"], { type: "application/pdf" });
+    render(<PdfPreviewDialog {...props} preparedBlob={blob} />);
+    await click(command("download"));
+    await click(command("print"));
+    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
+    expect(screen.getByRole("link", { name: "حفظ الملف مباشرة" })).toBeVisible();
+  });
+
   it("does not archive when the browser rejects the download handoff", async () => {
     const archive = vi.fn().mockResolvedValue(archiveResult);
     vi.mocked(HTMLAnchorElement.prototype.click).mockImplementationOnce(() => { throw new Error("Download blocked"); });
@@ -79,6 +89,29 @@ describe("PDF preview requires an explicit command before archiving", () => {
     await click(command("download"));
     expect(archive).not.toHaveBeenCalled();
     expect(mocks.error).toHaveBeenCalled();
+    const direct = screen.getByRole("link", { name: "حفظ الملف مباشرة" });
+    expect(direct).toHaveAttribute("download", "Document.pdf");
+    expect(direct).toHaveAttribute("href", "blob:https://example.test/pdf");
+    direct.addEventListener("click", event => event.preventDefault());
+    await click(direct);
+    expect(archive).toHaveBeenCalledOnce();
+    expect(mocks.generate).toHaveBeenCalledOnce();
+  });
+
+  it("offers a printable file when an embedded PDF viewer is unavailable", async () => {
+    const archive = vi.fn().mockResolvedValue(archiveResult);
+    vi.stubGlobal("navigator", { pdfViewerEnabled: false });
+    render(<PdfPreviewDialog {...props} autoSave={archive} />);
+    await click(command("print"));
+    expect(mocks.info).toHaveBeenCalledOnce();
+    expect(archive).not.toHaveBeenCalled();
+    const link = screen.getByRole("link", { name: "فتح PDF للطباعة" });
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    link.addEventListener("click", event => event.preventDefault());
+    await click(link);
+    expect(archive).toHaveBeenCalledOnce();
+    expect(archive.mock.calls[0][0]).toBe(await mocks.generate.mock.results[0].value);
   });
   it("does not write on opening, browsing, callback changes, zooming, scrolling or reopening", async () => {
     const archive = vi.fn().mockResolvedValue(archiveResult);
@@ -107,6 +140,7 @@ describe("PDF preview requires an explicit command before archiving", () => {
     await click(command(kind));
     expect(mocks.generate).toHaveBeenCalledTimes(1);
     expect(archive).toHaveBeenCalledTimes(1);
+    expect(archive.mock.calls[0][0]).toBe(await mocks.generate.mock.results[0].value);
     expect(onSaved).toHaveBeenCalledWith(archiveResult);
     expect(screen.getByRole("link", { name: "محفوظ" })).toHaveAttribute("href", archiveResult.url);
     await click(command(kind === "download" ? "print" : "download"));
@@ -172,6 +206,8 @@ describe("PDF preview requires an explicit command before archiving", () => {
     }
     await act(async () => { preparing.resolve(new Blob(["PDF"], { type: "application/pdf" })); });
     expect(archive).not.toHaveBeenCalled();
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link", { name: "فتح PDF للطباعة" })).toBeNull();
     // The old PDF must not be cached as the newly viewed/reopened document.
     await click(command("download"));
     expect(mocks.generate).toHaveBeenCalledTimes(2);

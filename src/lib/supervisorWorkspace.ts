@@ -120,7 +120,7 @@ export async function listSupervisorMilestones(tenantId: string, entryIds: strin
   return data as SupervisorMilestone[];
 }
 
-export async function listSupervisorVisits(input: { tab: VehicleCenterReadScope; page: number; filters: VehicleCenterFilters & { channel?: SupervisorChannel } }) {
+export async function listSupervisorVisits(input: { tab: VehicleCenterReadScope; page: number; filters: VehicleCenterFilters & { channel?: SupervisorChannel }; signal?: AbortSignal; background?: boolean }) {
   if (input.filters.channel && input.filters.channel !== "all" && !SUPERVISOR_CENTER_CHANNEL_SUPPORTED) {
     throw new Error("SUPERVISOR_CHANNEL_NOT_SUPPORTED");
   }

@@ -6,7 +6,7 @@ import {
   ArrowRight, Save, FileText, Trash2, Upload, X, Plus, Printer, Camera,
   FileUp, Car, User, Building2, AlertCircle, Shield, ClipboardCheck,
   Calculator, CheckCircle2, Wrench, ArrowLeftRight, Search, Link as LinkIcon, Sparkles, Phone,
-  DollarSign, PackageCheck, Download, ChevronDown, Undo2, Pencil, Copy, MoreHorizontal,
+  DollarSign, PackageCheck, ChevronDown, Undo2, Pencil, Copy, MoreHorizontal,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,12 +39,15 @@ import {
   type ClaimDocument,
 } from "@/hooks/useInsuranceClaims";
 import PdfPreviewDialog from "@/components/PdfPreviewDialog";
-import { getInsuranceEstimateHtml, getInspectionHtml, getInsuranceTaxInvoiceHtml, getTemplateSettings } from "@/lib/pdfGenerator";
-import { getClaimEstimateHtml } from "@/lib/insurancePdfTemplates";
+import { getInspectionHtml, getInsuranceTaxInvoiceHtml, getTemplateSettings } from "@/lib/pdfGenerator";
+import {
+  DEFAULT_ESTIMATE_TERMS, DEFAULT_ESTIMATE_TERMS_EN, buildRepairEstimateHtml, estimateSignedUrl, isCurrentRepairEstimate,
+  normalizeClaimEstimationType, prepareRepairEstimate, renderRepairEstimatePdf, sealRepairEstimate, shareEstimatePreview,
+} from "@/lib/repairEstimate";
 import { formatDateLatin } from "@/lib/numberUtils";
 import { nextWorkOrderNumber } from "@/lib/numbering";
 import { saveClaimDocument } from "@/lib/uploadHtmlAsPdf";
-import { generatePdfFromHtml } from "@/lib/htmlToPdf";
+import ClaimEstimateDownloads from "@/components/insurance/ClaimEstimateDownloads";
 import ClaimDocumentsPanel from "@/components/insurance/ClaimDocumentsPanel";
 import { FolderArchive } from "lucide-react";
 import TemplatePicker from "@/components/print/TemplatePicker";
@@ -114,16 +117,8 @@ import ReopenClaimDialog from "@/components/insurance/ReopenClaimDialog";
 import { buildReopenCancelledClaimPatch, type ReopenClaimTargetStatus } from "@/lib/claimReopen";
 import { buildClaimCopyReference } from "@/lib/claimCopyReference";
 import ClaimEstimateStatusBadge from "@/components/insurance/ClaimEstimateStatusBadge";
-import { getClaimEstimateNumberState, markClaimEstimateSent, readClaimEstimateLifecycle } from "@/lib/claimEstimateLifecycle";
+import { getClaimEstimateNumberState, readClaimEstimateLifecycle } from "@/lib/claimEstimateLifecycle";
 
-
-const DEFAULT_ESTIMATE_TERMS = [
-  "هذا التقدير ساري لمدة 30 يوماً من تاريخ الإصدار.",
-  "الأسعار خاضعة للمراجعة عند اكتشاف أضرار خفية أثناء الفك.",
-  "العمل لا يبدأ إلا بعد الموافقة الخطية من شركة التأمين.",
-  "أي قطع إضافية أو خدمات خارج البنود المُدرجة تُحتسب بشكل منفصل.",
-  "مدة الإصلاح المقدّرة تبدأ من تاريخ توفر القطع المعتمدة.",
-].join("\n");
 
 const insuranceCompanies = [
   "التعاونية", "بوبا", "الراجحي", "ميدغلف", "ملاذ", "وفاء", "سلامة",
@@ -131,10 +126,6 @@ const insuranceCompanies = [
 ];
 
 type ClaimEstimationType = "auto" | "lump_sum" | "upl";
-
-function normalizeClaimEstimationType(value: unknown): ClaimEstimationType {
-  return value === "upl" || value === "lump_sum" || value === "auto" ? value : "auto";
-}
 
 const docTypeLabels: Record<string, string> = {
   police_report: "تقرير الشرطة",
@@ -258,7 +249,13 @@ export default function InsuranceClaimDetail() {
   const [inspectionsBefore, setInspectionsBefore] = useState<string[]>([]);
 
   const [uploading, setUploading] = useState(false);
-  const [showPdf, setShowPdf] = useState(false);
+  const [estimatePreview, setEstimatePreview] = useState<{
+    claimId: string; number: string; html: string; blob?: Blob; draft: boolean; language: "ar" | "en";
+  }>();
+  const [preparingEstimate, setPreparingEstimate] = useState(false);
+  const estimateLock = useRef(false);
+  const canSaveEstimate = hasRole("admin", "manager", "insurance");
+  const estimateLanguage = isEnglish ? "en" : "ar";
   const [showEstimateBadgeInPdf, setShowEstimateBadgeInPdf] = useState(true);
   const [showSummary, setShowSummary] = useState(false);
   const [showInspectionPdf, setShowInspectionPdf] = useState(false);
@@ -305,6 +302,8 @@ export default function InsuranceClaimDetail() {
     if (!id) return;
     queryClient.invalidateQueries({ queryKey: queryKeys.claimMedia.list(id) });
     queryClient.invalidateQueries({ queryKey: queryKeys.claimDocuments(id) });
+    queryClient.invalidateQueries({ queryKey: queryKeys.insuranceDocumentsArchive });
+    queryClient.invalidateQueries({ queryKey: queryKeys.claimArchive(id) });
     queryClient.invalidateQueries({ queryKey: queryKeys.insuranceClaims.detail(id) });
   };
   const [insuranceSectionOpen, setInsuranceSectionOpen] = useState(isNew);
@@ -313,29 +312,45 @@ export default function InsuranceClaimDetail() {
 
   // ── شروط/ملاحظات تقدير الإصلاح المحفوظة سحابيًا لكل منشأة ──
   const [estimateTerms, setEstimateTerms] = useState<string>(DEFAULT_ESTIMATE_TERMS);
-  const estimateTermsHydratedRef = useRef(false);
+  const [termsReady, setTermsReady] = useState(false);
+  const [savingTerms, setSavingTerms] = useState(false);
+  const editedTerms = useRef<string | null>(null);
+  const termsQueue = useRef(Promise.resolve());
   useEffect(() => {
     let cancelled = false;
     void readCloudSetting("claim_estimate_terms", DEFAULT_ESTIMATE_TERMS).then((value) => {
       if (cancelled) return;
       setEstimateTerms(value);
-      estimateTermsHydratedRef.current = true;
+      setTermsReady(true);
     });
     const unsubscribe = subscribeCloudSetting<string>("claim_estimate_terms", (value) => {
-      if (!cancelled && typeof value === "string") setEstimateTerms(value);
+      if (!cancelled && editedTerms.current === null && typeof value === "string") setEstimateTerms(value);
     });
     return () => {
       cancelled = true;
       unsubscribe();
     };
   }, []);
+  const persistTerms = useCallback((value: string) => {
+    const pending = termsQueue.current.catch(() => undefined).then(async () => {
+      if (editedTerms.current !== value) return;
+      await writeCloudSetting("claim_estimate_terms", value);
+      if (editedTerms.current === value) editedTerms.current = null;
+    });
+    termsQueue.current = pending;
+    return pending;
+  }, []);
+  const editTerms = (value: string) => {
+    editedTerms.current = value;
+    setEstimateTerms(value);
+  };
   useEffect(() => {
-    if (!estimateTermsHydratedRef.current) return;
+    if (!termsReady || editedTerms.current === null) return;
     const timer = setTimeout(() => {
-      void writeCloudSetting("claim_estimate_terms", estimateTerms).catch(() => {});
+      void persistTerms(estimateTerms).catch(() => toast.error(isEnglish ? "Terms not saved. Retry." : "تعذّر حفظ الشروط. أعد المحاولة."));
     }, 500);
     return () => clearTimeout(timer);
-  }, [estimateTerms]);
+  }, [estimateTerms, termsReady, persistTerms, isEnglish]);
   const [showEstimateTerms, setShowEstimateTerms] = useState(false);
 
   const { data: customers } = useCustomers();
@@ -797,22 +812,43 @@ export default function InsuranceClaimDetail() {
 
   async function prepareClaimEstimateNumber() {
     if (!id || isNew) throw new Error(workspaceText("احفظ المطالبة أولاً", "Save the claim first"));
-    const reserved = await getClaimEstimateNumberState(id, true);
+    const reserved = await getClaimEstimateNumberState(id, !claimEstimateNumber && canSaveEstimate && !hasUnsavedChanges
+      && !!existing && !["cancelled", "rejected"].includes(existing.status));
     await queryClient.cancelQueries({ queryKey: claimEstimateNumberKey, exact: true });
     queryClient.setQueryData(claimEstimateNumberKey, reserved);
     if (reserved.historical_conflict) {
       throw new Error(workspaceText("رقم التقدير التاريخي مكرر. الوثيقة المحفوظة متاحة في المستندات للمراجعة.", "This historical estimate number is shared by multiple claims. Open the preserved document from Documents to review it."));
     }
+    if (!reserved.number && hasUnsavedChanges) return "DRAFT";
     if (!reserved.number) throw new Error(workspaceText("تعذر حجز رقم التقدير", "Could not reserve the estimate number"));
     return reserved.number;
   }
 
+  async function resolveEstimate(number: string) {
+    if (hasUnsavedChanges || !canSaveEstimate || !existing || ["cancelled", "rejected"].includes(existing.status)) {
+      return { html: buildPdf(number), saved: null };
+    }
+    const document = await prepareRepairEstimate(id!, {
+      number, language: estimateLanguage, terms: termsReady ? estimateTerms : undefined, showBadge: showEstimateBadgeInPdf,
+    });
+    if (document.archiveUnavailable) toast.warning(workspaceText("المعاينة والتنزيل متاحان محليًا فقط. لم يُحفظ PDF في الأرشيف.", "Local preview and download only. The PDF was not archived."));
+    if (document.saved && !document.saved.reused) refreshClaimMedia();
+    return document;
+  }
+
   async function openClaimEstimatePreview() {
+    if (estimateLock.current || !id) return;
+    estimateLock.current = true;
+    setPreparingEstimate(true);
     try {
-      await prepareClaimEstimateNumber();
-      setShowPdf(true);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : workspaceText("تعذر فتح تقدير الإصلاح", "Could not open the repair estimate"));
+      const number = await prepareClaimEstimateNumber();
+      const { html, saved } = await resolveEstimate(number);
+      setEstimatePreview({ claimId: id, number, html, blob: saved?.blob, draft: hasUnsavedChanges, language: estimateLanguage });
+    } catch {
+      toast.error(workspaceText("تعذر تأكيد حفظ التقدير. حدّث المطالبة وتحقق من صلاحية الحفظ ورقم التقدير.", "Could not verify the estimate. Refresh the claim and check permissions and the estimate number."));
+    } finally {
+      estimateLock.current = false;
+      setPreparingEstimate(false);
     }
   }
 
@@ -1186,6 +1222,26 @@ export default function InsuranceClaimDetail() {
     }
   };
 
+  // Invoice issuance also calls handleSave. Only the explicit save action
+  // should refresh a working estimate, after the claim audit has succeeded.
+  const saveClaimAndEstimate = async () => {
+    const verifiedClaim = await handleSave();
+    if (!id || !verifiedClaim || isNew) return;
+    if (canSaveEstimate && verifiedClaim.claim_estimate_number && verifiedClaim.claim_estimate_revision > 0
+      && !isCurrentRepairEstimate(verifiedClaim) && verifiedClaim.status === "pending") {
+      try {
+        const doc = await prepareRepairEstimate(id!, {
+          number: verifiedClaim.claim_estimate_number, language: estimateLanguage, terms: estimateTerms,
+          showBadge: showEstimateBadgeInPdf,
+        });
+        if (doc.archiveUnavailable) throw new Error("CLAIM_ESTIMATE_ARCHIVE_UNAVAILABLE");
+        refreshClaimMedia();
+      } catch {
+        toast.warning(workspaceText("حُفظت المطالبة ولم يتأكد تحديث ملف التقدير. أعد فتح التقدير للمحاولة.", "Claim saved. Estimate PDF update unconfirmed. Open the estimate to retry."));
+      }
+    }
+  };
+
   const handleDelete = () => {
     if (!id || isNew) return;
     if (!confirm("هل أنت متأكد من حذف هذه المطالبة؟")) return;
@@ -1208,6 +1264,24 @@ export default function InsuranceClaimDetail() {
     }
     setShowApproveDialog(true);
   }, [id, isNew, approvedAmount, estimatedCost]);
+
+  const reviewInsurance = useCallback(() => {
+    setDetailsOpen(true);
+    setInsuranceSectionOpen(true);
+    requestAnimationFrame(() => {
+      const section = document.getElementById("claim-insurer-review");
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView?.({ block: "center" });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (isNew || !existing || existing.id !== id || searchParams.get("review") !== "insurance") return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("review");
+    setSearchParams(next, { replace: true });
+    reviewInsurance();
+  }, [existing, id, isNew, reviewInsurance, searchParams, setSearchParams]);
 
   // The center's green shortcut opens this exact approval dialog. It never
   // writes claim status directly or bypasses vehicle/amount validation.
@@ -1597,78 +1671,20 @@ export default function InsuranceClaimDetail() {
     return photosGallery ? withOwner.replace("</body>", `${photosGallery}</body>`) : withOwner;
   };
 
-  const buildPdf = useMemo(() => (estimateNumber = claimEstimateNumber) => {
-    const ex: any = existing || {};
-    const subtotal = parseMoneyInput(estimatedCost) || 0;
-    const cleanEstimateText = (text?: string | null) =>
-      (text || "")
-        .replace(/\[LPO:[^\]]+\]\n?/gi, "")
-        .replace(/\[LPO_DATE:[^\]]+\]\n?/gi, "")
-        .replace(/\[LPO_AMOUNT:[^\]]+\]\n?/gi, "")
-        .replace(/\[LPO_NOTE:[^\]]+\]\n?/gi, "")
-        .split("\n")
-        .filter((line) => !/\bLPO\b/i.test(line))
-        .join("\n")
-        .trim();
-
-    const estimateDateStr = estimateDate
-      ? formatDateLatin(estimateDate)
-      : (ex.estimate_date ? formatDateLatin(ex.estimate_date) : (ex.incident_date ? formatDateLatin(ex.incident_date) : formatDateLatin(new Date())));
-    const html = getClaimEstimateHtml({
-      estimateNumber,
-      claimNumber: claimNumber || "—",
-      date: estimateDateStr,
-      insuranceCompany: company || "—",
-      policyNumber: ex.policy_number || null,
-      policyExpiry: ex.policy_expiry_date ? formatDateLatin(ex.policy_expiry_date) : null,
-      adjusterName: ex.adjuster_name || null,
-      adjusterPhone: ex.adjuster_phone || null,
-      incidentDate: estimateDateStr,
-      incidentLocation: ex.incident_location || null,
-      incidentDescription: ex.incident_description || null,
-      customerName: ownerName || null,
-      customerPhone: ownerPhone || null,
-      vehicle: {
-        make: vehicle?.brand || vehicleMake || null,
-        model: vehicle?.model || vehicleModel || null,
-        plate: vehicle?.plate_number || vehiclePlate || null,
-        year: vehicle?.year || (vehicleYear ? Number(vehicleYear) : null),
-        color: (vehicle as any)?.color || vehicleColor || null,
-        vin: (vehicle as any)?.vin_number || (vehicle as any)?.vin || vehicleVin || null,
-      },
-      estimationType,
-      lumpSumAmount: subtotal,
-      uplItems: estimationType === "upl" ? (uplItems || []).map((u: any) => ({
-        description: u.description || "",
-        quantity: Number(u.quantity) || 1,
-        unit_price: Number(u.unit_price) || 0,
-      })) : undefined,
-      approvedAmount: approvedAmount ? parseMoneyInput(approvedAmount) : null,
-      deductibleAmount: Number(ex.deductible_amount) || 0,
-      notes: [cleanEstimateText(estimateTerms), cleanEstimateText(notes)].filter(Boolean).join("\n\n") || null,
-      damagePhotos: damagePhotos || [],
-      showEstimateBadge: showEstimateBadgeInPdf,
-    });
-    return html;
-  }, [existing, vehicle, claimEstimateNumber, claimNumber, company, ownerName, ownerPhone, vehicleMake, vehicleModel, vehiclePlate, vehicleYear, vehicleColor, vehicleVin, estimatedCost, approvedAmount, estimationType, uplItems, notes, estimateTerms, damagePhotos, estimateDate, showEstimateBadgeInPdf]);
-
-  async function handleDownloadEstimatePdf() {
-    try {
-      toast.loading("جاري تحميل تقدير الإصلاح...", { id: "claim-estimate-pdf" });
-      const number = await prepareClaimEstimateNumber();
-      await generatePdfFromHtml({
-        htmlContent: buildPdf(number),
-        fileName: `Estimate-${number}`,
-      });
-      toast.success("تم تحميل تقدير الإصلاح", { id: "claim-estimate-pdf" });
-    } catch (e: any) {
-      toast.error(e?.message || "فشل تحميل تقدير الإصلاح", { id: "claim-estimate-pdf" });
-    }
-  }
+  const buildPdf = useMemo(() => (estimateNumber: string) => {
+    return buildRepairEstimateHtml({
+      ...existing, vehicle, claim_number: claimNumber, insurance_company: company, vehicle_owner_name: ownerName,
+      vehicle_owner_phone: ownerPhone, vehicle_make: vehicleMake, vehicle_model: vehicleModel, vehicle_plate: vehiclePlate,
+      vehicle_year: vehicleYear, vehicle_color: vehicleColor, vehicle_vin: vehicleVin, estimated_cost: parseMoneyInput(estimatedCost) || 0,
+      approved_amount: approvedAmount ? parseMoneyInput(approvedAmount) : null, estimation_type: estimationType,
+      upl_items: uplItems, notes, estimate_date: estimateDate,
+    }, { number: estimateNumber, language: isEnglish ? "en" : "ar", terms: estimateTerms,
+      showBadge: showEstimateBadgeInPdf, previewPhotos: damagePhotos });
+  }, [existing, vehicle, claimNumber, company, ownerName, ownerPhone, vehicleMake, vehicleModel, vehiclePlate, vehicleYear, vehicleColor, vehicleVin, estimatedCost, approvedAmount, estimationType, uplItems, notes, estimateTerms, damagePhotos, estimateDate, showEstimateBadgeInPdf, isEnglish]);
 
   // ── ملخص شامل للمطالبة (مختلف عن "تقدير المطالبة") ──
   const { data: claimPayments = [] } = usePaymentsByClaim(id);
-  const { data: claimDocs = [] } = useClaimDocuments(isNew ? undefined : id);
+  const { data: claimDocs = [] } = useClaimDocuments(isNew ? undefined : id, existing ? (isCurrentRepairEstimate(existing) ? claimEstimateLifecycle.storagePath : null) : undefined);
   const { data: claimAudit = [] } = useQuery({
     queryKey: queryKeys.claimAudit(id),
     enabled: !isNew && !!id,
@@ -2689,7 +2705,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
         <div className={hasUnsavedChanges ? "flex min-w-0 basis-full items-center justify-between gap-2 text-xs sm:basis-auto sm:flex-1" : "hidden sm:block sm:flex-1"}>
           {hasUnsavedChanges && <><Badge variant="outline" className="whitespace-normal border-amber-300 bg-amber-50 text-amber-700">{workspaceText("تعديلات غير محفوظة", "Unsaved changes")}</Badge><Button variant="ghost" size="sm" className="min-h-11 whitespace-normal" onClick={resetUnsavedChanges}>{workspaceText("إلغاء التعديلات", "Discard changes")}</Button></>}
         </div>
-        <Button onClick={handleSave} disabled={createClaim.isPending || updateClaim.isPending || uploading} className="min-h-11 gap-2 whitespace-normal"><Save size={16} className="shrink-0" />{workspaceText("حفظ", "Save")}</Button>
+        <Button onClick={saveClaimAndEstimate} disabled={createClaim.isPending || updateClaim.isPending || uploading} className="min-h-11 gap-2 whitespace-normal"><Save size={16} className="shrink-0" />{workspaceText("حفظ", "Save")}</Button>
         {!isNew && <Button variant="outline" size="sm" className="min-h-11 gap-2 whitespace-normal" onClick={() => setShowSendEmail(true)}><Send size={15} className="shrink-0" />{workspaceText("التواصل", "Communication")}</Button>}
         {!isNew && canEmailEngineer && <div className="min-w-0"><Button variant="outline" size="sm" className="min-h-11 gap-2 whitespace-normal" disabled={hasUnsavedChanges || !existing?.id} onClick={() => setShowEngineerEmail(true)}><Mail size={15} className="shrink-0" />{workspaceText("نماذج إرسال المهندس", "Engineer email templates")}</Button>{hasUnsavedChanges && <p className="mt-1 text-xs text-muted-foreground">{workspaceText("احفظ تعديلات المطالبة قبل تحضير مستندات المهندس.", "Save claim changes before preparing engineer documents.")}</p>}</div>}
         {!isNew && <DropdownMenu dir={isEnglish ? "ltr" : "rtl"}>
@@ -2727,7 +2743,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
         {/* Insurance company (primary) */}
         <Collapsible open={insuranceSectionOpen} onOpenChange={setInsuranceSectionOpen} className="space-y-3">
           <CollapsibleTrigger asChild>
-            <Button type="button" variant="ghost" className="h-auto min-h-12 w-full justify-between gap-3 whitespace-normal px-0 text-start text-primary hover:bg-transparent">
+            <Button id="claim-insurer-review" type="button" variant="ghost" className="h-auto min-h-12 w-full justify-between gap-3 whitespace-normal px-0 text-start text-primary hover:bg-transparent">
               <span className="flex min-w-0 items-start gap-2 text-start text-sm font-bold">
                 <Building2 size={16} className="shrink-0" />{workspaceText("التأمين والموظف المسؤول", "Insurer and responsible contact")}
               </span>
@@ -2737,24 +2753,29 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
           <CollapsibleContent className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label className="text-xs">شركة التأمين *</Label>
+              <Label className="text-xs" htmlFor="claim-insurer">{workspaceText("شركة التأمين", "Insurance company")} *</Label>
               <InsuranceCompanyAutocomplete
+                id="claim-insurer"
                 value={company}
                 companyId={companyId}
-                onChange={(name, cid) => { setCompany(name); setCompanyId(cid); setInsuranceEmployeeId(null); }}
+                onChange={(name, cid) => { setCompany(name); setCompanyId(cid); if (!cid || cid !== companyId) setInsuranceEmployeeId(null); }}
               />
+              {!!company.trim() && !companyId && <p className="text-xs text-amber-700 dark:text-amber-300" role="status">
+                {workspaceText("اختر الشركة من القائمة لتفعيل اختيار المهندس.", "Select the insurer from the list to enable engineer selection.")}
+              </p>}
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs">موظف التأمين</Label>
+              <Label className="text-xs" htmlFor="claim-engineer">{workspaceText("موظف التأمين", "Insurance contact")}</Label>
               <InsuranceEmployeeSelect
+                id="claim-engineer"
                 companyId={companyId}
                 value={insuranceEmployeeId}
                 onChange={setInsuranceEmployeeId}
-                placeholder="الموظف المسؤول"
+                placeholder={workspaceText("الموظف المسؤول", "Responsible contact")}
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs">رقم المطالبة *</Label>
+              <Label className="text-xs">{workspaceText("رقم المطالبة", "Claim number")} *</Label>
               <Input value={claimNumber} onChange={(e) => setClaimNumber(e.target.value)} placeholder="CLM-001" />
             </div>
           </div>
@@ -2975,6 +2996,8 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
 
           {!isNew && id ? <ClaimDocumentsPanel
             claimId={id}
+            estimatePath={existing && isCurrentRepairEstimate(existing) ? claimEstimateLifecycle.storagePath : null}
+            estimateRevision={claimEstimateLifecycle.revision}
             claimNumber={claimNumber}
             insuranceEmail={insuranceCo?.email ?? undefined}
             onUpload={handleDocUpload}
@@ -3001,15 +3024,20 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
                   onCheckedChange={setShowEstimateBadgeInPdf}
                 />
                 <Label htmlFor="claim-estimate-badge-toggle" className="cursor-pointer whitespace-normal text-xs">
-                  إظهار شعار UPL / Lump Sum
+                  {workspaceText("إظهار شعار UPL / Lump Sum", "Show UPL / Lump Sum badge")}
                 </Label>
               </div>
-              <Button variant="outline" size="sm" onClick={openClaimEstimatePreview} className="min-h-11 gap-1.5 whitespace-normal">
-                <Printer size={14} /> {claimEstimateLifecycle.status === "not_created" ? "إنشاء/معاينة تقدير الإصلاح" : "فتح/تحديث تقدير الإصلاح"}
+              <Button variant="outline" size="sm" disabled={preparingEstimate} onClick={openClaimEstimatePreview} className="min-h-11 gap-1.5 whitespace-normal">
+                <Printer size={14} /> {hasUnsavedChanges ? workspaceText("معاينة المسودة", "Preview draft") : claimEstimateLifecycle.status === "not_created" ? workspaceText("إنشاء/معاينة تقدير الإصلاح", "Create / preview estimate") : workspaceText("فتح/تحديث تقدير الإصلاح", "Open / update estimate")}
               </Button>
-              <Button variant="outline" size="sm" onClick={handleDownloadEstimatePdf} className="min-h-11 gap-1.5 whitespace-normal">
-                <Download size={14} /> تحميل تقدير الإصلاح
-              </Button>
+              {id && <ClaimEstimateDownloads key={`${id}-${hasUnsavedChanges}-${estimateLanguage}`}
+                claimId={id} lifecycle={claimEstimateLifecycle} media={claimMedia} draft={hasUnsavedChanges}
+                prepareNumber={prepareClaimEstimateNumber} buildPdf={buildPdf}
+                obtainPdf={async (number, html) => {
+                  if (hasUnsavedChanges) return renderRepairEstimatePdf(html, number);
+                  const doc = await resolveEstimate(number);
+                  return doc.saved?.blob ?? renderRepairEstimatePdf(doc.html, number);
+                }} />}
               {claimEstimateNumberState?.historical_conflict && (
                 <p role="status" className="basis-full rounded-md border border-amber-300 px-3 py-2 text-xs">
                   {workspaceText("رقم التقدير التاريخي مكرر. افتح النسخة المحفوظة من المستندات.", "This historical estimate number is shared by multiple claims. Open the preserved document from Documents.")}
@@ -3422,27 +3450,20 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
         </Collapsible>
       )}
 
-      {/* Estimate PDF — auto-saves to archive as claim_estimate */}
-      {!isNew && id && showPdf && claimEstimateNumber && (() => {
-        const html = buildPdf();
-        return (
-          <PdfPreviewDialog
-            open={showPdf}
-            onOpenChange={setShowPdf}
-            htmlContent={html}
-            title={`تقدير المطالبة ${claimNumber}`}
-            fileName={`Estimate-${claimEstimateNumber}`}
-            autoSave={async () => saveClaimDocument({
-              claimId: id,
-              category: "claim_estimate",
-              fileBaseName: `Estimate-${claimEstimateNumber}`,
-              htmlContent: html,
-              meta: { claim_number: claimNumber, estimate_number: claimEstimateNumber },
-            })}
-            onSaved={refreshClaimMedia}
-          />
-        );
-      })()}
+      {estimatePreview && estimatePreview.claimId === id && estimatePreview.language === estimateLanguage && (
+        <PdfPreviewDialog
+          open onOpenChange={open => { if (!open) setEstimatePreview(undefined); }}
+          htmlContent={estimatePreview.html} preparedBlob={estimatePreview.blob}
+          prepareSharedPdf={async () => {
+            if (hasUnsavedChanges || estimatePreview.draft) throw new Error(workspaceText("احفظ التعديلات قبل المشاركة.", "Save your changes before sharing."));
+            const file = await shareEstimatePreview(estimatePreview.claimId, estimatePreview.number, estimatePreview.html, estimateLanguage, showEstimateBadgeInPdf);
+            refreshClaimMedia();
+            return file;
+          }}
+          title={`${estimatePreview.draft ? workspaceText("مسودة تقدير المطالبة", "Draft claim estimate") : workspaceText("تقدير المطالبة", "Claim estimate")} ${claimNumber}`}
+          fileName={`Estimate-${estimatePreview.number}${estimatePreview.draft ? "-draft" : ""}`}
+        />
+      )}
 
       {/* Comprehensive Claim Summary PDF — auto-saves as claim_summary */}
       {!isNew && id && showSummary && (() => {
@@ -3729,7 +3750,7 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
       </Dialog>
 
       {/* Send Insurance Email Dialog */}
-      {!isNew && canEmailEngineer && existing?.id && <ClaimEngineerEmailDialog open={showEngineerEmail && !hasUnsavedChanges} onOpenChange={setShowEngineerEmail} claimId={existing.id} allowOwnerTest={hasRole("admin")} />}
+      {!isNew && canEmailEngineer && existing?.id && <ClaimEngineerEmailDialog open={showEngineerEmail && !hasUnsavedChanges} onOpenChange={setShowEngineerEmail} claimId={existing.id} allowOwnerTest={hasRole("admin")} onReviewInsurance={reviewInsurance} />}
       {!isNew && id && (
         <SendInsuranceEmailDialog
           open={showSendEmail}
@@ -3741,16 +3762,19 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
           vehicleInfo={`${vehicleMake || vehicle?.brand || ""} ${vehicleModel || vehicle?.model || ""}`.trim()}
           damagePhotos={damagePhotos}
           savedDocs={claimDocs.map(d => ({ id: d.id, file_path: d.file_path, category: d.category, created_at: d.created_at }))}
-          buildAndSaveEstimatePdf={async () => {
+          buildAndSaveEstimatePdf={async (selectedPath) => {
+            if (hasUnsavedChanges) throw new Error(workspaceText("احفظ تعديلات المطالبة قبل مشاركة التقدير.", "Save claim changes before sharing."));
             const number = await prepareClaimEstimateNumber();
-            const html = buildPdf(number);
-            const res = await saveClaimDocument({
-              claimId: id, category: "claim_estimate",
-              fileBaseName: `Estimate-${number}`,
-              htmlContent: html, meta: { claim_number: claimNumber, estimate_number: number, sent_via: "email" },
-            });
+            const ref = selectedPath
+              ? { path: selectedPath, revision: claimEstimateLifecycle.revision }
+              : (await prepareRepairEstimate(id, {
+                number, language: estimateLanguage, terms: estimateTerms, showBadge: showEstimateBadgeInPdf,
+              }, true)).saved;
+            if (!ref) return null;
+            await sealRepairEstimate(id, ref);
+            const url = await estimateSignedUrl(ref.path, ref.revision, 7 * 86400);
             refreshClaimMedia();
-            return res?.url ?? null;
+            return { url, path: ref.path, revision: ref.revision };
           }}
           buildAndSaveSummaryPdf={async () => {
             const html = buildSummaryPdf();
@@ -3762,8 +3786,8 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
             refreshClaimMedia();
             return res?.url ?? null;
           }}
-          onEstimateSent={async () => {
-            await markClaimEstimateSent(id);
+          onEstimateSent={async ref => {
+            await sealRepairEstimate(id, ref, true);
             refreshClaimMedia();
           }}
         />
@@ -3813,25 +3837,35 @@ th { background:#f0f4ff; color:#1e3a8a; font-weight:700; }
       <Dialog open={showEstimateTerms} onOpenChange={setShowEstimateTerms}>
         <DialogContent dir="rtl" className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>شروط تقدير الإصلاح</DialogTitle>
+            <DialogTitle>{workspaceText("شروط تقدير الإصلاح", "Repair estimate terms")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <p className="text-xs text-muted-foreground">
-              يظهر هذا النص في أسفل مستند تقدير الإصلاح. يُحفظ تلقائياً ويُستخدم في جميع التقديرات القادمة.
+              {workspaceText("تظهر هذه الشروط أسفل تقديرات المطالبات القادمة.", "These terms appear at the end of future claim estimates.")}
             </p>
             <Textarea
-              value={estimateTerms}
-              onChange={(e) => setEstimateTerms(e.target.value)}
+              disabled={!termsReady || savingTerms}
+              value={isEnglish && estimateTerms === DEFAULT_ESTIMATE_TERMS ? DEFAULT_ESTIMATE_TERMS_EN : estimateTerms}
+              onChange={(e) => editTerms(e.target.value)}
               rows={10}
               className="font-mono text-sm"
-              placeholder="اكتب شروط التقدير، سطر لكل شرط…"
+              placeholder={workspaceText("اكتب شروط التقدير، سطر لكل شرط…", "Enter one term per line…")}
             />
             <div className="flex justify-between gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setEstimateTerms(DEFAULT_ESTIMATE_TERMS)}>
-                استعادة الافتراضي
+              <Button variant="ghost" size="sm" disabled={!termsReady || savingTerms} onClick={() => editTerms(DEFAULT_ESTIMATE_TERMS)}>
+                {workspaceText("استعادة الافتراضي", "Restore default")}
               </Button>
-              <Button onClick={() => { setShowEstimateTerms(false); toast.success("تم حفظ الشروط"); }}>
-                حفظ
+              <Button disabled={!termsReady || savingTerms} onClick={async () => {
+                setSavingTerms(true);
+                try {
+                  await persistTerms(estimateTerms);
+                  setShowEstimateTerms(false);
+                  toast.success(workspaceText("تم حفظ الشروط", "Terms saved"));
+                } catch {
+                  toast.error(workspaceText("تعذّر حفظ الشروط. أعد المحاولة.", "Terms not saved. Retry."));
+                } finally { setSavingTerms(false); }
+              }}>
+                {workspaceText("حفظ", "Save")}
               </Button>
             </div>
           </div>

@@ -28,7 +28,7 @@ const TABLES_TO_KEYS: Record<string, string[]> = {
   vehicle_inspection_releases: ["vehicle_visit", "vehicle_entries", "job_orders", "insurance_claims"],
   message_logs: ["message_logs", "supervisor_messages"],
   inventory: ["inventory"],
-  job_order_parts: ["job_order_parts", "inventory", "job_orders", "vehicle_360"],
+  job_order_parts: ["job_order_parts", "inventory", "job_orders", "vehicle_360", "approval_idle"],
   insurance_companies: ["insurance_companies"],
   daily_tasks: ["daily_tasks"],
   sms_logs: ["sms_logs"],
@@ -108,7 +108,7 @@ const ROUTE_TABLE_SCOPES: Array<{ scope: string; test: (path: string) => boolean
   {
     scope: "vehicle_entry_list",
     test: (path) => path === "/vehicle-entry",
-    tables: ["vehicle_entries", "vehicle_visit_workflows", "vehicle_handover_records", "vehicle_inspection_releases", "job_orders", "insurance_claims"],
+    tables: ["vehicle_entries", "vehicle_visit_workflows", "vehicle_handover_records", "vehicle_inspection_releases", "job_orders", "insurance_claims", "job_order_parts"],
   },
   {
     scope: "vehicle_entry_detail",
@@ -220,7 +220,12 @@ export function useRealtimeSync() {
       // Inactive readers are marked stale, but only mounted readers refetch.
       // Keep default cancellation: an older in-flight read must not swallow an event.
       void qc.invalidateQueries({
-        predicate: (query) => keys.has(String(query.queryKey[0])),
+        // Reserving a part affects the inactivity clock only. Don't refresh
+        // the whole register, activity chart and all visit panels for it.
+        predicate: ({ queryKey }) => keys.has(String(queryKey[0])) || (
+          keys.has("approval_idle") && queryKey[0] === "vehicle_visit" && queryKey[1] === "center"
+          && queryKey[2] === "approval_idle"
+        ),
         refetchType: "active",
       });
     };

@@ -22,7 +22,14 @@ import {
 } from "@/lib/claimEngineerEmailTemplates";
 import { downloadPdfBlob } from "@/lib/pdfFileDownload";
 
-interface Props { open: boolean; onOpenChange: (open: boolean) => void; claimId: string; entryId?: string; allowOwnerTest?: boolean }
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  claimId: string;
+  entryId?: string;
+  allowOwnerTest?: boolean;
+  onReviewInsurance?: () => void;
+}
 interface PreparedPdf { blob: Blob; payload: ClaimEngineerGeneratedPdf }
 interface TemporarySelection { scope: string; files: { id: number; file: File }[] }
 interface AttachmentSelection { scope: string; ids: string[] }
@@ -33,7 +40,7 @@ const temporaryAttachmentScope = (packet: ClaimEngineerEmailPacket, recipientMod
 const emailReviewScope = (packet: ClaimEngineerEmailPacket, recipientMode: ClaimEngineerEmailRecipientMode, templateId: ClaimEngineerEmailTemplateId) =>
   JSON.stringify([temporaryAttachmentScope(packet, recipientMode), templateId]);
 
-export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, entryId, allowOwnerTest = false }: Props) {
+export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, entryId, allowOwnerTest = false, onReviewInsurance }: Props) {
   const { i18n } = useTranslation();
   const uiLanguage = i18n.language.startsWith("en") ? "en" : "ar";
   const direction = uiLanguage === "en" ? "ltr" : "rtl";
@@ -62,6 +69,7 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   const [previewUrl, setPreviewUrl] = useState("");
   const generation = useRef(0);
   const sendingLock = useRef(false);
+  const reviewAfterClose = useRef(false);
   const temporarySequence = useRef(0);
   const pdfCache = useRef(new Map<string, Promise<PreparedPdf>>());
   const renderQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -164,6 +172,8 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
     const messages: Record<string, [string, string]> = {
       claim_email_visit_required: ["اختر زيارة المركبة المقصودة؛ لا تُختار الزيارة الأخيرة تلقائيًا.", "Choose the intended vehicle visit; the latest visit is not selected automatically."],
       claim_email_engineer_required: ["احفظ المهندس المسؤول في المطالبة أولًا.", "Save the assigned engineer on the claim first."],
+      claim_email_engineer_mismatch: ["تعذّر مطابقة شركة التأمين والمهندس مع الزيارة. اختر شركة الزيارة من القائمة، وحدّد المهندس ثم احفظ المطالبة. كتابة اسم الشركة وحدها لا تكفي.", "The insurer and engineer could not be matched to the visit. Select the visit’s insurer from the list, choose the engineer and save the claim. A typed company name alone is insufficient."],
+      claim_email_engineer_unavailable: ["تعذّر التحقق من المهندس المحفوظ ضمن موظفي الشركة النشطين. راجع الشركة واختر مهندسًا نشطًا ثم احفظ المطالبة.", "Could not verify the saved engineer as an active contact at this insurer. Check the insurer, select an active engineer and save the claim."],
       claim_email_engineer_email_required: ["لا يوجد بريد صالح للمهندس المحفوظ. حدّث بياناته ثم حدّث الحزمة.", "The saved engineer has no valid email. Update the contact, then refresh the packet."],
       claim_email_gmail_disabled: ["إرسال Gmail معطّل. فعّله من إعدادات التكامل.", "Gmail sending is disabled. Enable it in integration settings."],
       claim_email_gmail_not_configured: ["أكمل ربط Gmail في إعدادات التكامل قبل الإرسال.", "Connect Gmail in integration settings before sending."],
@@ -299,7 +309,13 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
   }
 
   return <Dialog open={open} onOpenChange={next => { if (!sending) onOpenChange(next); }}>
-    <DialogContent className="max-h-[95dvh] overflow-y-auto sm:max-w-3xl" dir={direction}>
+    <DialogContent className="max-h-[95dvh] overflow-y-auto sm:max-w-3xl" dir={direction}
+      onCloseAutoFocus={event => {
+        if (!reviewAfterClose.current) return;
+        reviewAfterClose.current = false;
+        event.preventDefault();
+        onReviewInsurance?.();
+      }}>
       <DialogHeader className="text-start">
         <div className="flex flex-wrap items-center justify-between gap-2 pe-8 rtl:pe-0 rtl:ps-8">
           <DialogTitle className="flex min-w-0 items-center gap-2"><Mail size={20} className="shrink-0" aria-hidden="true" />{text("نماذج إرسال المهندس", "Engineer email templates")}</DialogTitle>
@@ -340,7 +356,12 @@ export default function ClaimEngineerEmailDialog({ open, onOpenChange, claimId, 
         </select></div>}
       {loading && <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} className="animate-spin" />{text("جارٍ تحضير الحزمة من البيانات المحفوظة…", "Preparing the packet from saved data…")}</p>}
       {error && <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">{errorText(error)}
-        {error.includes("engineer") && <a className="ms-2 underline" href={`/insurance/${claimId}`}>{text("فتح المطالبة", "Open claim")}</a>}
+        {error.startsWith("claim_email_engineer_") && (onReviewInsurance
+          ? <Button className="mt-2 block min-h-11" type="button" variant="outline" disabled={sending}
+              onClick={() => { reviewAfterClose.current = true; onOpenChange(false); }}>
+              {text("مراجعة الشركة والمهندس", "Review insurer and engineer")}
+            </Button>
+          : <a className="ms-2 underline" href={`/insurance/claims/${claimId}?review=insurance`}>{text("فتح المطالبة", "Open claim")}</a>)}
       </div>}
       {stale && <p role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{errorText("claim_email_context_changed")}</p>}
       {packet && <div className="min-w-0 space-y-4">

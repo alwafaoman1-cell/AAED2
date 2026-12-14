@@ -91,10 +91,10 @@ export default function SupervisorApp() {
   };
   const usingOverdueFirstPage = showingOverdue && page === 1;
   const center = useQuery({
-    queryKey: ["vehicle_visit", "center", "supervisor", profile?.tenant_id, resultTab, filters, page],
-    queryFn: () => {
+    queryKey: ["vehicle_visit", "center", "supervisor", profile?.tenant_id, profile?.user_id, profile?.role, resultTab, filters, page],
+    queryFn: ({ signal }) => {
       if (resultTab === "legacy" || resultTab === "approval_idle") throw new Error("VEHICLE_CENTER_INVALID_TAB");
-      return listSupervisorVisits({ tab: resultTab, page, filters });
+      return listSupervisorVisits({ tab: resultTab, page, filters, signal });
     },
     enabled: Boolean(profile?.tenant_id) && !showingApprovalIdle && resultTab !== "legacy" && !usingOverdueFirstPage,
     staleTime: visibleListRefreshMs,
@@ -112,8 +112,8 @@ export default function SupervisorApp() {
   // The count reuses its first page. A direct click gets priority; otherwise
   // let the foreground list finish before asking the server for the count.
   const overdueFirstPage = useQuery({
-    queryKey: ["vehicle_visit", "center", "supervisor", profile?.tenant_id, "overdue", {}, 1],
-    queryFn: () => listSupervisorVisits({ tab: "overdue", page: 1, filters: {} }),
+    queryKey: ["vehicle_visit", "center", "supervisor", profile?.tenant_id, profile?.user_id, profile?.role, "overdue", {}, 1],
+    queryFn: ({ signal }) => listSupervisorVisits({ tab: "overdue", page: 1, filters: {}, signal, background: !showingOverdue }),
     enabled: Boolean(profile?.tenant_id) && !showingApprovalIdle && (showingOverdue || backgroundReady),
     staleTime: overdueRefreshMs,
     // Realtime invalidations also refresh these queries when relevant records change.

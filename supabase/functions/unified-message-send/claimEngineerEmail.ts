@@ -141,6 +141,17 @@ export async function handleClaimEngineerEmailAction(ctx: ActionContext): Promis
     if (!await ctx.rateAllowed(recipientEmail)) throw new ClaimEmailError("rate_limited");
     // Only trusted bucket/path references from the resolver reach Storage SDK.
     // Sequential reads bound memory; all selected files must pass before Gmail.
+    const working = originals.find(file => file.kind === "repair_estimate" && file.storagePath.includes("/claim_estimate/working-"));
+    const seal = (sent: boolean) => caller.rpc("seal_repair_estimate", {
+      p_claim_id: packet.claimId, p_path: working!.storagePath, p_revision: working!.estimateRevision, p_sent: sent,
+    });
+    if (working) {
+      if (working.bucket !== "insurance-docs" || !working.estimateRevision) throw new ClaimEmailError("claim_email_context_changed");
+      const sealed = await seal(false);
+      if (sealed.error || sealed.data?.path !== working.storagePath || sealed.data?.revision !== working.estimateRevision) {
+        throw new ClaimEmailError("claim_email_context_changed");
+      }
+    }
     for (const file of originals) attachments.push(await loadOriginal(caller, file));
     const message = summary(packet, language) + (note.trim() ? "\n\n" + note.trim() : "");
     if (message.length > 16000) throw new ClaimEmailError("claim_email_message_too_long");
@@ -180,6 +191,14 @@ export async function handleClaimEngineerEmailAction(ctx: ActionContext): Promis
     providerId = await sendGmailMime(mime, token, request);
     const saved = await admin.from("message_logs").update({ status: "sent", provider_message_id: providerId, sent_at: new Date().toISOString(), metadata: { ...metadata, provider_accepted: true }, provider_response: { status: "accepted", providerMessageId: providerId } }).eq("tenant_id", tenantId).eq("id", logId).in("status", ["pending", "queued"]).select("id,status,provider_message_id").maybeSingle();
     if (saved.error || saved.data?.id !== logId || saved.data.status !== "sent" || saved.data.provider_message_id !== providerId || (await updateKey("sent")).error) throw new ClaimEmailError("claim_email_delivery_unconfirmed", true);
+    // Provider acceptance and message log are authoritative. Never retry an
+    // accepted email because a later estimate-status refresh was rejected.
+    if (working && !testMode && ["admin", "manager", "insurance"].includes(profile.role)) {
+      try {
+        const marked = await seal(true);
+        if (marked.error) console.warn("claim_email_estimate_status_unconfirmed", logId);
+      } catch { console.warn("claim_email_estimate_status_unconfirmed", logId); }
+    }
     return { ok: true, status: "sent", logId, providerMessageId: providerId, idempotencyKey: key };
   } catch (error) {
     const candidate = error as { code?: string; message?: string; entries?: unknown[]; uncertain?: boolean };

@@ -23,7 +23,6 @@ Deno.serve(async (req) => {
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
     const caller = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
@@ -31,14 +30,15 @@ Deno.serve(async (req) => {
     const { data: userData } = await caller.auth.getUser();
     if (!userData.user) throw new Error("unauthenticated");
 
-    const admin = createClient(supabaseUrl, serviceKey);
-    const { data: profile } = await admin
+    const { data: profile } = await caller
       .from("profiles")
-      .select("tenant_id, role")
+      .select("tenant_id, role, account_status, disabled_at")
       .eq("user_id", userData.user.id)
       .maybeSingle();
 
-    if (!profile?.tenant_id) throw new Error("profile_not_found");
+    if (!profile?.tenant_id || profile.account_status !== "active" || profile.disabled_at) {
+      throw new Error("profile_not_found");
+    }
 
     const body = (await req.json()) as Body;
     const bucket = String(body.bucket || "");
@@ -63,7 +63,7 @@ Deno.serve(async (req) => {
         let allowed = tenantRoot === profile.tenant_id;
 
         if (!allowed && bucket === "insurance-docs" && tenantRoot === "claims" && parts[1]) {
-          const { data: claim } = await admin
+          const { data: claim } = await caller
             .from("insurance_claims")
             .select("id")
             .eq("id", parts[1])
@@ -74,7 +74,9 @@ Deno.serve(async (req) => {
 
         if (!allowed) throw new Error("forbidden");
 
-        const { data, error } = await admin.storage.from(bucket).createSignedUrl(path, expiresIn);
+        // A failed batch must never elevate the caller's Storage permissions.
+        const working = bucket === "insurance-docs" && path.includes("/claim_estimate/working-");
+        const { data, error } = await caller.storage.from(bucket).createSignedUrl(path, working ? Math.min(900, expiresIn) : expiresIn);
         if (error || !data?.signedUrl) throw error || new Error("sign_failed");
         urls.push({ path, signedUrl: data.signedUrl });
       } catch (e) {

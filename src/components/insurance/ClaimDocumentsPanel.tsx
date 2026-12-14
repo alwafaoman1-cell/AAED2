@@ -25,6 +25,8 @@ const UPLOAD_CATEGORIES = [
 
 interface Props {
   claimId: string;
+  estimatePath?: string | null;
+  estimateRevision?: number;
   claimNumber?: string;
   insuranceEmail?: string;
   onUpload: (files: File[], category: string) => Promise<boolean>;
@@ -60,10 +62,10 @@ function saveBlob(blob: Blob, fileName: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export default function ClaimDocumentsPanel({ claimId, claimNumber, insuranceEmail, onUpload, onDelete }: Props) {
+export default function ClaimDocumentsPanel({ claimId, estimatePath, estimateRevision, claimNumber, insuranceEmail, onUpload, onDelete }: Props) {
   const { i18n } = useTranslation();
   const english = i18n.language?.startsWith("en") || false;
-  const { data: docs = [], isLoading, isError, error } = useClaimDocuments(claimId);
+  const { data: docs = [], isLoading, isError, error } = useClaimDocuments(claimId, estimatePath);
   const fileInput = useRef<HTMLInputElement>(null);
   const [category, setCategory] = useState<string>("other");
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -132,6 +134,13 @@ export default function ClaimDocumentsPanel({ claimId, claimNumber, insuranceEma
     try {
       const reference = parseMediaStorageReference(document.file_path, document.storage_bucket);
       if (!reference) throw new Error(english ? "This document has no shareable storage path" : "لا يوجد لهذا المستند مسار تخزين قابل للمشاركة");
+      if (document.category === "claim_estimate" && reference.path.includes("/working-")) {
+        if (reference.path !== estimatePath || !estimateRevision || reference.bucket !== "insurance-docs") {
+          throw new Error(english ? "Refresh the estimate first." : "حدّث التقدير أولًا.");
+        }
+        const { sealRepairEstimate } = await import("@/lib/repairEstimate");
+        await sealRepairEstimate(claimId, { path: estimatePath, revision: estimateRevision });
+      }
       // A fresh, short-lived URL is created only on user action. It is never
       // persisted in the claim row or sent to an unspecified external service.
       const { data, error: signError } = await supabase.storage.from(reference.bucket).createSignedUrl(reference.path, 24 * 60 * 60);

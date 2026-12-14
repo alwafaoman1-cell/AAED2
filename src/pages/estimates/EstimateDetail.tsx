@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,8 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import PdfPreviewDialog from "@/components/PdfPreviewDialog";
-import { generatePdfFromHtml } from "@/lib/htmlToPdf";
-import { openAndPrintWindow } from "@/lib/safePdfWindow";
+import { useEstimateOutput } from "./useEstimateOutput";
 import { buildEstimatePdfHtml } from "@/lib/estimatePdf";
 import { formatOMR } from "@/lib/money";
 import { queryKeys } from "@/lib/queryKeys";
@@ -26,6 +26,9 @@ import {
 } from "@/lib/unifiedEstimates";
 
 export default function EstimateDetail() {
+  const { i18n } = useTranslation();
+  const language = i18n.language.startsWith("en") ? "en" : "ar";
+  const output = useEstimateOutput(language);
   const { id } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -86,7 +89,7 @@ export default function EstimateDetail() {
   if (isLoading) return <Card className="p-8 text-center text-muted-foreground">جاري التحميل...</Card>;
   if (error || !estimate) return <Card className="p-8 text-center text-destructive">{(error as Error)?.message || "التقدير غير موجود"}</Card>;
 
-  const html = buildEstimatePdfHtml(estimate);
+  const html = buildEstimatePdfHtml(estimate, language);
   const customerLabel = `${estimate.customer?.customer_code || ""} ${estimate.customer?.name || "—"}`.trim();
   const vehicleLabel = [estimate.vehicle?.brand || estimate.vehicle?.make, estimate.vehicle?.model, estimate.vehicle?.year, estimate.vehicle?.plate_number].filter(Boolean).join(" • ") || "—";
   const selectedTargetLabel =
@@ -94,15 +97,6 @@ export default function EstimateDetail() {
     conversionTarget === "insurance_claim" ? "مطالبة تأمين" :
     conversionTarget === "insurance_work_order" ? "أمر عمل تأميني" :
     conversionTarget === "supplementary_link" ? "ربط التقدير الإضافي" : "—";
-
-  function printEstimate() {
-    const win = openAndPrintWindow(html);
-    if (!win) toast.error("المتصفح منع نافذة الطباعة. استخدم تحميل PDF.");
-  }
-
-  async function downloadEstimate() {
-    await generatePdfFromHtml({ htmlContent: html, fileName: `Estimate-${estimate.estimate_number}` });
-  }
 
   function openLinkedWorkOrder() {
     if (estimate.work_order?.order_number) navigate(`/work-orders/${encodeURIComponent(estimate.work_order.order_number)}`);
@@ -127,9 +121,9 @@ export default function EstimateDetail() {
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => navigate("/estimates")} className="gap-2"><ArrowRight size={16} /> رجوع</Button>
           <Button variant="outline" onClick={() => navigate(`/estimates/${estimate.id}/edit`)} className="gap-2"><Edit3 size={16} /> تعديل</Button>
-          <Button variant="outline" onClick={() => setPreviewOpen(true)} className="gap-2"><Printer size={16} /> معاينة</Button>
-          <Button variant="outline" onClick={printEstimate} className="gap-2"><Printer size={16} /> طباعة</Button>
-          <Button variant="outline" onClick={downloadEstimate} className="gap-2"><FileDown size={16} /> PDF</Button>
+          <Button variant="outline" onClick={() => setPreviewOpen(true)} className="gap-2"><Printer size={16} /> {language === "en" ? "Preview" : "معاينة"}</Button>
+          <Button variant="outline" onClick={() => output("print", estimate.estimate_number, () => html)} className="gap-2"><Printer size={16} /> {language === "en" ? "Print" : "طباعة"}</Button>
+          <Button variant="outline" onClick={() => output("download", estimate.estimate_number, () => html)} className="gap-2"><FileDown size={16} /> PDF</Button>
           {estimate.status === "draft" && (
             <Button onClick={() => issueMut.mutate()} disabled={issueMut.isPending} className="gap-2"><Send size={16} /> إصدار</Button>
           )}
@@ -251,7 +245,7 @@ export default function EstimateDetail() {
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         htmlContent={html}
-        title={`Estimate ${estimate.estimate_number}`}
+        title={`${language === "en" ? "Estimate" : "تقدير"} ${estimate.estimate_number}`}
         fileName={`Estimate-${estimate.estimate_number}`}
       />
 

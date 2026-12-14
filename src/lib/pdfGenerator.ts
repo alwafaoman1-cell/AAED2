@@ -12,17 +12,9 @@ import { pdfControlledLabel } from "./pdfDisplayLabels";
 // Compatibility API: all callers share the lightweight module's one cache.
 export * from "./pdfTemplateSettings";
 
-export type PdfDocumentLanguage = "ar" | "en";
-/** Localize generated labels only; never translate stored names, notes or items. */
-export const pdfLanguageLabel = (legacy: string, english: string, language?: PdfDocumentLanguage) =>
-  language === "en" ? english : legacy;
-export const pdfLanguageStyles = (language?: PdfDocumentLanguage) => language === "en" ? `
-  html[lang="en"] body{direction:ltr;text-align:left}
-  html[lang="en"] .section-title{border-right:0;border-left:3px solid currentColor;padding-right:0;padding-left:9px}
-  html[lang="en"] thead th{text-align:left}
-  html[lang="en"] .signature-area .sig,html[lang="en"] .brand-center,html[lang="en"] .claim-right,
-  html[lang="en"] .bill-cell.bill-to,html[lang="en"] .items .desc{direction:ltr}
-` : "";
+import { type PdfDocumentLanguage, pdfLanguageLabel, pdfLanguageStyles } from "./pdfLanguage";
+import { renderRepairEstimate } from "./insurancePdfLayout";
+export { type PdfDocumentLanguage, pdfLanguageLabel, pdfLanguageStyles } from "./pdfLanguage";
 
 /** رابط تتبع عام آمن. المفتاح يجب أن يكون tracking_token وليس رقم الأمر أو UUID الداخلي. */
 export function getTrackingUrl(trackingToken?: string): string {
@@ -1183,146 +1175,60 @@ export interface InsuranceEstimateData extends AdvancedDocData {
   customTerms?: string;
 }
 
-// Keep estimate legibility changes local to this document: the base styles are
-// shared by invoices, receipts and work orders.
-function getInsuranceEstimateStyles(): string {
-  return `
-    .page.insurance-estimate-page{padding:9mm 12mm!important;color:#17243b}
-    .insurance-estimate-page .header{margin-bottom:6px;padding-bottom:8px}
-    .insurance-estimate-page .company-info img{max-height:42px!important;margin-bottom:4px!important}
-    .insurance-estimate-page .company-info .details{font-size:10px;color:#475569;line-height:1.5}
-    .insurance-estimate-page .doc-badge .label-ar{font-size:12px}
-    .insurance-estimate-page .doc-badge .label-en,
-    .insurance-estimate-page .doc-badge .date{font-size:10px;opacity:1}
-    .insurance-estimate-page .section-title{font-size:14px;margin:8px 0 6px}
-    .insurance-estimate-page .section-title .en{font-size:10.5px;color:#475569;letter-spacing:0.3px}
-    .insurance-estimate-page .info-grid{gap:3px 20px;margin-bottom:6px}
-    .insurance-estimate-page .info-row{font-size:12.5px;padding:3px 0;line-height:1.4}
-    .insurance-estimate-page .info-row .label{font-size:11.5px;color:#334155;min-width:120px}
-    .insurance-estimate-page .info-row .label .en{font-size:9.5px;color:#64748b;line-height:1.2}
-    .insurance-estimate-page table{font-size:13px;margin:8px 0;font-variant-numeric:tabular-nums}
-    .insurance-estimate-page thead th{font-size:11.5px;padding:8px 5px}
-    .insurance-estimate-page thead th .en{font-size:9px;color:#e2e8f0}
-    .insurance-estimate-page tbody td{padding:9px 5px;border-bottom-color:#dbe3eb;color:#17243b}
-    .insurance-estimate-page tbody td[style*="color:"]{color:#334155!important}
-    .insurance-estimate-page .totals-box{width:300px;border-color:#cbd5e1}
-    .insurance-estimate-page .totals-row{font-size:12.5px;padding:8px 13px}
-    .insurance-estimate-page .totals-row .bi .en{font-size:10px;color:#475569}
-    .insurance-estimate-page .totals-row.total{background:#1e3a8a;font-size:15px;min-height:51px}
-    .insurance-estimate-page .totals-row.total .bi .en{color:#fff;opacity:0.95}
-    .insurance-estimate-page .notes-box{font-size:12.5px;color:#1e293b;line-height:1.55;background:#f5f7fa;padding:10px 12px}
-    .insurance-estimate-page .notes-box .label-en{font-size:10px;color:#475569}
-    .insurance-estimate-page .estimate-term{margin-top:4px;display:flex;gap:5px;text-align:start;unicode-bidi:plaintext}
-    .insurance-estimate-page .estimate-term .estimate-bullet{flex:none}
-    .insurance-estimate-page .estimate-signatures{margin-top:18px;display:flex;justify-content:space-between;gap:12px}
-    .insurance-estimate-page .estimate-signer{width:170px;text-align:center;border-top:1px solid #94a3b8;padding-top:6px;font-size:11.5px;color:#334155}
-    .insurance-estimate-page .estimate-signer .en{display:block;font-size:9.5px;color:#64748b;font-family:'Inter',sans-serif}
-    .insurance-estimate-page .pdf-signature-title,
-    .insurance-estimate-page .pdf-stamp-title{font-size:11.5px;color:#1e293b}
-    .insurance-estimate-page .pdf-signature-stamp{margin-top:2mm}
-    .insurance-estimate-page .footer{font-size:8.5px;color:#475569;margin-top:2mm!important;min-height:0!important}
-    .insurance-estimate-page .footer .en{color:#64748b}
-    .insurance-estimate-page .watermark{color:rgba(212,165,55,0.025)}
-  `;
-}
-
-export function getInsuranceEstimateHtml(data: InsuranceEstimateData): string {
-  // Claim estimates must not use the editable print-template system. The old
-  // default/custom "claim_estimate" template is the deprecated magenta layout
-  // and can appear inconsistently when a saved default exists in Supabase.
-  // Keep this generator on the stable dedicated estimate layout only.
+// Render the insurance document only. Sales invoices and quotes keep their own templates.
+export function getInsuranceEstimateHtml(data: InsuranceEstimateData, language: PdfDocumentLanguage = "ar"): string {
   const s = getTemplateSettings();
-  const customFieldsHtml = data.customFields.filter(f => f.value).map(f => `
-    <div class="info-row"><span class="label">${escapeHtml(f.label)}</span><span class="value">${escapeHtml(f.value)}</span></div>
-  `).join('');
-
-  const itemsHtml = data.items.filter(i => i.description.trim()).map((item, i) => {
-    const line = item.quantity * item.unitPrice;
-    const afterDisc = line - (line * item.discount) / 100;
-    const lineTotal = afterDisc; // VAT shown separately in totals — never add to line
-    return `<tr>
-      <td style="text-align:center;color:#888;">${i + 1}</td>
-      <td>${escapeHtml(item.description)}</td>
-      <td style="text-align:center;">${escapeHtml(item.quantity)}</td>
-      <td style="text-align:center;">${omr(item.unitPrice)}</td>
-      <td style="text-align:center;color:#666;">${escapeHtml(item.discount)}%</td>
-      <td style="text-align:center;color:#666;">${escapeHtml(item.tax)}%</td>
-      <td style="text-align:center;font-weight:600;">${omr(lineTotal)}</td>
-    </tr>`;
-  }).join('');
-
-  const termsHtml = data.customTerms
-    ? data.customTerms.split(/\r?\n/).filter(Boolean).map(line =>
-      `<div class="estimate-term" dir="auto"><span class="estimate-bullet">•</span><span>${escapeHtml(line)}</span></div>`
-    ).join('')
-    : [
-      'هذا التقدير ساري المفعول لمدة 30 يوماً من تاريخ الإصدار. / This estimate is valid for 30 days.',
-      'قد تتغير الأسعار حسب توفر القطع وتاريخ الموافقة. / Prices may change based on parts availability.',
-      'يبدأ العمل بعد اعتماد شركة التأمين رسمياً. / Work commences upon official insurance approval.',
-    ].map(line => `<div class="estimate-term" dir="auto"><span class="estimate-bullet">•</span><span>${escapeHtml(line)}</span></div>`).join('');
-
-  const body = `<div class="page insurance-estimate-page">
-    ${s.showWatermark ? `<div class="watermark">${escapeHtml(s.companyNameEn)}</div>` : ''}
-    ${headerHtml(s, 'تقدير تكلفة إصلاح', 'REPAIR COST ESTIMATE', data.number, data.issueDate, 'background:linear-gradient(135deg,#1e3a8a,#1e40af);')}
-
-    ${sectionTitle('بيانات شركة التأمين', 'Insurance Company Information')}
-    <div class="info-grid">
-      <div class="info-row">${lbl('شركة التأمين:', 'Insurance Company')}<span class="value">${escapeHtml(data.insuranceCompany)}${data.insuranceBranchCity ? ` — ${escapeHtml(data.insuranceBranchCity)}` : ''}</span></div>
-      <div class="info-row">${lbl('رقم المطالبة:', 'Claim No.')}<span class="value" style="font-family:'Inter',sans-serif;direction:ltr;text-align:right;">${escapeHtml(data.claimNumber)}</span></div>
-      ${data.insuranceCommercialRegistration ? `<div class="info-row">${lbl('السجل التجاري:', 'CR No.')}<span class="value" style="font-family:'Inter',sans-serif;direction:ltr;text-align:right;">${escapeHtml(data.insuranceCommercialRegistration)}</span></div>` : ''}
-      ${data.insuranceTaxNumber ? `<div class="info-row">${lbl('الرقم الضريبي:', 'VAT No.')}<span class="value" style="font-family:'Inter',sans-serif;direction:ltr;text-align:right;">${escapeHtml(data.insuranceTaxNumber)}</span></div>` : ''}
-      ${data.insurancePoBox ? `<div class="info-row">${lbl('ص.ب / الرمز البريدي:', 'P.O. Box')}<span class="value" style="font-family:'Inter',sans-serif;direction:ltr;text-align:right;">${escapeHtml(data.insurancePoBox)}</span></div>` : ''}
-      ${data.insuranceAddress ? `<div class="info-row">${lbl('العنوان:', 'Address')}<span class="value">${escapeHtml(data.insuranceAddress)}</span></div>` : ''}
-      ${data.insurancePhone ? `<div class="info-row">${lbl('الهاتف:', 'Phone')}<span class="value" style="direction:ltr;text-align:right;">${escapeHtml(data.insurancePhone)}</span></div>` : ''}
-      ${data.policyNumber ? `<div class="info-row">${lbl('رقم البوليصة:', 'Policy No.')}<span class="value" style="font-family:'Inter',sans-serif;direction:ltr;text-align:right;">${escapeHtml(data.policyNumber)}</span></div>` : ''}
-      ${data.incidentDate ? `<div class="info-row">${lbl('تاريخ الحادث:', 'Incident Date')}<span class="value">${escapeHtml(data.incidentDate)}</span></div>` : ''}
-    </div>
-
-    ${sectionTitle('بيانات المؤمَّن له والمركبة', 'Insured & Vehicle Information')}
-    <div class="info-grid">
-      <div class="info-row">${lbl('اسم المؤمَّن له:', 'Insured Name')}<span class="value">${escapeHtml(data.customerName)}</span></div>
-      ${data.vehicleInfo ? `<div class="info-row">${lbl('السيارة:', 'Vehicle')}<span class="value">${escapeHtml(data.vehicleInfo)}</span></div>` : ''}
-      ${data.vehiclePlate ? `<div class="info-row">${lbl('رقم اللوحة:', 'Plate No.')}<span class="value">${escapeHtml(data.vehiclePlate)}</span></div>` : ''}
-      ${customFieldsHtml}
-    </div>
-
-    ${data.incidentDescription ? `<div class="notes-box"><span class="label-en">Incident Description</span><strong>وصف الحادث:</strong> ${escapeHtml(data.incidentDescription)}</div>` : ''}
-
-    ${sectionTitle('تفاصيل الإصلاحات وقطع الغيار المطلوبة', 'Repair & Parts Breakdown')}
-    <table><thead><tr>
-      ${th('#', 'No.', 'width:36px;text-align:center;')}
-      ${th('الوصف', 'Description')}
-      ${th('الكمية', 'Qty', 'width:55px;text-align:center;')}
-      ${th('السعر', 'Price', 'width:115px;text-align:center;')}
-      ${th('خصم', 'Disc', 'width:50px;text-align:center;')}
-      ${th('ضريبة', 'Tax', 'width:55px;text-align:center;')}
-      ${th('الإجمالي', 'Total', 'width:130px;text-align:center;')}
-    </tr></thead><tbody>${itemsHtml}</tbody></table>
-
-    <div class="totals-box">
-      <div class="totals-row"><span>${bi('المجموع الفرعي', 'Subtotal')}</span><span class="amount">${omr(data.subtotal)}</span></div>
-      ${data.discountTotal > 0 ? `<div class="totals-row"><span>${bi('الخصم', 'Discount')}</span><span class="amount" style="color:#c33">- ${omr(data.discountTotal)}</span></div>` : ''}
-      <div class="totals-row"><span>${bi('الضريبة', 'VAT')}</span><span class="amount">${omr(data.taxTotal)}</span></div>
-      <div class="totals-row total"><span>${bi('إجمالي التقدير', 'Estimated Total')}</span><span class="amount">${omr(data.total)}</span></div>
-    </div>
-
-    <div class="notes-box">
-      <span class="label-en">Estimate Terms</span>
-      <strong>شروط التقدير:</strong>
-      ${termsHtml}
-      ${data.notes ? `<br/><br/><strong>ملاحظات إضافية:</strong> ${escapeHtml(data.notes)}` : ''}
-    </div>
-
-    <div class="estimate-signatures">
-      <div class="estimate-signer">المُقدِّر / الفاحص<span class="en">Estimator</span></div>
-      <div class="estimate-signer">مدير الورشة<span class="en">Workshop Manager</span></div>
-      <div class="estimate-signer">مندوب شركة التأمين<span class="en">Insurance Representative</span></div>
-    </div>
-
-    ${stampSignatureHtml(s, "quote")}
-    ${footerHtml(s)}
-  </div>`;
-  return wrapHtml(`Insurance Estimate ${data.number}`, getBaseStyles(s) + getInsuranceEstimateStyles(), body);
+  const text = (ar: string, en: string) => pdfLanguageLabel(ar, en, language);
+  const money = (amount: number) => `${formatMoney(amount, { withSymbol: false })} ${s.currencyCode || "OMR"}`;
+  const fields = data.customFields.filter(field => field.value).map(({ label, value }): [string, string] => [label, value]);
+  return renderRepairEstimate({
+    number: data.number,
+    date: data.issueDate,
+    title: { ar: "تقدير تكلفة إصلاح", en: "REPAIR COST ESTIMATE" },
+    company: [data.insuranceCompany, data.insuranceBranchCity].filter(Boolean).join(" — "),
+    claim: data.claimNumber,
+    policy: data.policyNumber,
+    vehicle: { plate: data.vehiclePlate, make: data.vehicleInfo },
+    detailsHeading: text("بيانات التأمين والمركبة", "Insurance & Vehicle Information"),
+    fields: [
+      [text("اسم المؤمَّن له", "Insured Name"), data.customerName],
+      [text("تاريخ الحادث", "Incident Date"), data.incidentDate],
+      [text("السجل التجاري", "CR No."), data.insuranceCommercialRegistration],
+      [text("الرقم الضريبي", "VAT No."), data.insuranceTaxNumber],
+      [text("ص.ب / الرمز البريدي", "P.O. Box"), data.insurancePoBox],
+      [text("العنوان", "Address"), data.insuranceAddress],
+      [text("الهاتف", "Phone"), data.insurancePhone],
+      ...fields,
+    ],
+    incident: data.incidentDescription,
+    itemsHeading: text("تفاصيل الإصلاحات وقطع الغيار المطلوبة", "Repair & Parts Breakdown"),
+    columns: ["#", text("الوصف", "Description"), text("الكمية", "Qty"), text("السعر", "Price"), text("خصم", "Disc"), text("ضريبة", "Tax"), text("الإجمالي", "Total")],
+    descriptionColumn: 1,
+    rows: data.items.filter(item => item.description.trim()).map((item, i) => {
+      const line = item.quantity * item.unitPrice;
+      // Discount affects this line. VAT is listed separately in the supplied totals.
+      const afterDiscount = line - (line * item.discount) / 100;
+      return [i + 1, item.description, item.quantity, money(item.unitPrice), `${item.discount}%`, `${item.tax}%`, money(afterDiscount)];
+    }),
+    totals: [
+      [text("المجموع الفرعي", "Subtotal"), money(data.subtotal)],
+      [text("الخصم", "Discount"), data.discountTotal > 0 ? `- ${money(data.discountTotal)}` : null],
+      [text("الضريبة", "VAT"), money(data.taxTotal)],
+      [text("إجمالي التقدير", "Estimated Total"), money(data.total)],
+    ],
+    terms: data.customTerms || [
+      text("هذا التقدير ساري المفعول لمدة 30 يوماً من تاريخ الإصدار.", "This estimate is valid for 30 days."),
+      text("قد تتغير الأسعار حسب توفر القطع وتاريخ الموافقة.", "Prices may change based on parts availability."),
+      text("يبدأ العمل بعد اعتماد شركة التأمين رسمياً.", "Work commences upon official insurance approval."),
+    ].join("\n"),
+    notes: data.notes,
+    signers: [
+      { title: text("المُقدِّر / الفاحص", "Estimator") },
+      { title: text("مدير الورشة", "Workshop Manager") },
+      { title: text("مندوب شركة التأمين", "Insurance Representative") },
+    ],
+    stampHtml: stampSignatureHtml(s, "quote", language),
+  }, language);
 }
 
 // ===== PAYMENT VOUCHER (سند صرف) =====

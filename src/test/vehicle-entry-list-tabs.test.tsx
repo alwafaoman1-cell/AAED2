@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,8 +7,17 @@ import VehicleEntryList from "@/pages/vehicle-entry/VehicleEntryList";
 import i18n from "@/i18n";
 import { getVehicleCenterTab, VEHICLE_CENTER_TABS, VISIT_STAGES } from "@/lib/vehicleVisitLifecycle";
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), rearPhotos: vi.fn(), role: "manager" }));
-vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ profile: { tenant_id: "tenant-test", role: mocks.role }, user: { id: "user-test" }, hasRole: (...roles: string[]) => roles.includes(mocks.role) }) }));
+const mocks = vi.hoisted(() => ({
+  list: vi.fn(), rearPhotos: vi.fn(), years: vi.fn(), activity: vi.fn(),
+  role: "manager", tenant: "tenant-test", user: "user-test",
+}));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({
+  profile: { tenant_id: mocks.tenant, user_id: mocks.user, role: mocks.role },
+  user: { id: mocks.user }, hasRole: (...roles: string[]) => roles.includes(mocks.role),
+}) }));
+vi.mock("@/lib/vehicleWorkshopMonthlyActivity", () => ({
+  listVehicleWorkshopActivityYears: mocks.years, listVehicleWorkshopMonthlyActivity: mocks.activity,
+}));
 vi.mock("@/lib/vehicleRearThumbnails", () => ({ getEntryRearThumbnailUrls: mocks.rearPhotos }));
 vi.mock("@/lib/vehicleVisitLifecycle", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/vehicleVisitLifecycle")>();
@@ -42,8 +51,7 @@ async function showCardTools() {
   fireEvent.click(await screen.findByRole("menuitem", { name: i18n.t("vehicleEntryLabels:title") }));
 }
 
-function renderList() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderList(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/vehicle-entry"]}>
@@ -61,6 +69,10 @@ beforeEach(async () => {
   await i18n.changeLanguage("ar");
   mocks.list.mockReset();
   mocks.role = "manager";
+  mocks.tenant = "tenant-test";
+  mocks.user = "user-test";
+  mocks.years.mockReset().mockResolvedValue([2026]);
+  mocks.activity.mockReset().mockResolvedValue(Array(12).fill(0));
   mocks.rearPhotos.mockReset();
   mocks.rearPhotos.mockResolvedValue({});
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
@@ -106,9 +118,13 @@ describe("vehicle entry list visit workflow", () => {
     const inspection = screen.queryByRole("menuitem", { name: i18n.t("vehicleEntryInspection:actionFor", { number: "ENT-INSPECT" }) });
     if (role === "manager") expect(inspection).toHaveAttribute("href", "/inspection/insurance/new?entry=eligible");
     else expect(inspection).toBeNull();
+    const estimate = screen.queryByRole("menuitem", { name: "تقدير الإصلاح وتحميل PDF" });
+    if (role === "manager") expect(estimate).toHaveAttribute("href", "/vehicle-entry/eligible");
+    else expect(estimate).toBeNull();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     fireEvent.keyDown(screen.getByRole("button", { name: "إجراءات إضافية · ENT-CASH" }), { key: "Enter" });
+    expect(screen.queryByRole("menuitem", { name: "تقدير الإصلاح وتحميل PDF" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: i18n.t("vehicleEntryInspection:actionFor", { number: "ENT-CASH" }) })).toBeNull();
   });
 
@@ -150,12 +166,23 @@ describe("vehicle entry list visit workflow", () => {
     }, stage: "approved", operationalStage: "approved" }]);
     renderList(); await screen.findByText("ENT-COMPACT");
     const card = width < 768 ? screen.getByRole("article") : screen.getByText("ENT-COMPACT").closest("tr")!;
-    expect(within(card).getAllByRole("button")).toHaveLength(2);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    expect(within(card).getAllByRole("button")).toHaveLength(4);
+    const plate = within(card).getByRole("button", { name: "نسخ رقم اللوحة مع الحروف" });
+    const phone = within(card).getByRole("button", { name: "نسخ رقم الهاتف" });
+    expect(plate.closest("a")).toBeNull();
+    expect(within(card).getByText("99999999")).toBeTruthy();
+    fireEvent.click(plate);
+    fireEvent.click(phone);
+    expect(writeText.mock.calls).toEqual([["8335/RR"], ["99999999"]]);
     expect(within(card).getByRole("button", { name: "بدء العمل · ENT-COMPACT" })).toBeTruthy();
     fireEvent.keyDown(within(card).getByRole("button", { name: "إجراءات إضافية · ENT-COMPACT" }), { key: "Enter" });
     fireEvent.click(screen.getByRole("menuitem", { name: "بيانات الزيارة" }));
     const details = await screen.findByRole("dialog");
     for (const value of ["Example Insurer", "Example Receiver", "Example Technician", "99999999", "2026-10-20"]) expect(within(details).getByText(value, { exact: false })).toBeTruthy();
+    fireEvent.click(within(details).getByRole("button", { name: "نسخ رقم الهاتف" }));
+    expect(writeText).toHaveBeenNthCalledWith(3, "99999999");
     expect(mocks.list).toHaveBeenCalledTimes(1);
   });
   it.each([390, 834, 1280])("collapses additional filters at width %i without clearing values or fetching another page just for disclosure", async width => {
@@ -263,10 +290,97 @@ describe("vehicle entry list visit workflow", () => {
     const alert = within(await screen.findByRole("alert"));
     expect(alert.getByText("تجاوز تحميل سجلات المركبات مهلة قاعدة البيانات. أعد المحاولة.")).toBeVisible();
     expect(alert.queryByText(/canceling statement/)).toBeNull();
+    expect(mocks.years).not.toHaveBeenCalled();
+    expect(mocks.activity).not.toHaveBeenCalled();
     fireEvent.click(alert.getByRole("button", { name: "إعادة تحميل السجلات" }));
     expect(await screen.findByText("ENT-2026-0001")).toBeVisible();
     expect(mocks.list).toHaveBeenCalledTimes(2);
     expect(mocks.list.mock.calls[0][0]).toEqual(mocks.list.mock.calls[1][0]);
+    await waitFor(() => expect(mocks.activity).toHaveBeenCalledOnce());
+    expect(mocks.years).toHaveBeenCalledOnce();
+  });
+
+  it("debounces for 400 ms after the last key, hides old actions and waits for the final tab", async () => {
+    renderList();
+    await screen.findByText("ENT-2026-0001");
+    const input = screen.getByRole("textbox", { name: i18n.t("vehicleVisit.search") });
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(input, { target: { value: "00" } });
+      act(() => vi.advanceTimersByTime(300));
+      fireEvent.change(input, { target: { value: "0002 " } });
+      fireEvent.click(screen.getByRole("tab", { name: /مع العميل/ }));
+      act(() => vi.advanceTimersByTime(399));
+      expect(mocks.list).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("ENT-2026-0001")).toBeNull();
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(screen.getByRole("button", { name: i18n.t("vehicleCenterRefresh.outputActions") })).toBeDisabled();
+      act(() => vi.advanceTimersByTime(1));
+      expect(mocks.list).toHaveBeenCalledTimes(2);
+      expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({
+        page: 1, tab: "with_customer", filters: expect.objectContaining({ search: "0002" }),
+      }));
+    } finally { vi.useRealTimers(); }
+    expect(await screen.findByText("ENT-2026-0002")).toBeVisible();
+  });
+
+  it.each(["ar", "en"])("keeps only the matching read-only snapshot on a failed refresh, then restores actions in %s", async language => {
+    await i18n.changeLanguage(language);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderList(client);
+    await screen.findByText("ENT-2026-0001");
+    const checkboxName = i18n.t("vehicleEntryLabels:select", { number: "ENT-2026-0001" });
+    fireEvent.click(screen.getByRole("checkbox", { name: checkboxName }));
+    mocks.list.mockRejectedValueOnce({ code: "57014", message: "canceling statement due to statement timeout" });
+    await act(() => client.invalidateQueries({ queryKey: ["vehicle_visit", "center"] }));
+    const warning = await screen.findByRole("alert");
+    expect(warning).toHaveTextContent(language === "ar" ? "للقراءة فقط" : "for reference only");
+    expect(screen.getByText("ENT-2026-0001")).toBeVisible();
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("—");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("link", { name: "ENT-2026-0001" })).toBeNull();
+    expect(screen.getByRole("button", { name: i18n.t("vehicleCenterRefresh.outputActions") })).toBeDisabled();
+    expect(within(screen.getByRole("tabpanel")).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(within(warning).getByRole("button", { name: i18n.t("vehicleCenterUpgrade:retryLoad") }));
+    expect(await screen.findByRole("checkbox", { name: checkboxName })).toBeChecked();
+    expect(mocks.list).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("never exposes the previous page on a different search timeout or on permission errors", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderList(client);
+    await screen.findByText("ENT-2026-0001");
+    mocks.list.mockRejectedValueOnce({ code: "42501", message: "permission denied" });
+    await act(() => client.invalidateQueries({ queryKey: ["vehicle_visit", "center"] }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(i18n.t("vehicleCenterUpgrade:unavailable"));
+    expect(screen.queryByText("ENT-2026-0001")).toBeNull();
+    mocks.list.mockRejectedValueOnce({ code: "57014", message: "statement timeout" });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("vehicleCenterUpgrade:retryLoad") }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(i18n.t("vehicleCenterUpgrade:timedOut")));
+    expect(screen.queryByText("ENT-2026-0001")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("vehicleCenterUpgrade:retryLoad") }));
+    await screen.findByText("ENT-2026-0001");
+    mocks.list.mockRejectedValueOnce({ code: "PGRST003", message: "pool acquisition timeout" });
+    const input = screen.getByRole("textbox", { name: i18n.t("vehicleVisit.search") });
+    fireEvent.change(input, { target: { value: "xyz" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(i18n.t("vehicleCenterUpgrade:timedOut"));
+    expect(screen.queryByText("ENT-2026-0001")).toBeNull();
+    expect(mocks.list).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(["tenant", "user", "role"] as const)("isolates the confirmed cache on a %s change", async identity => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = renderList(client);
+    await screen.findByText("ENT-2026-0001");
+    view.unmount();
+    mocks[identity] = identity === "role" ? "technician" : "other";
+    mocks.list.mockRejectedValueOnce({ code: "57014", message: "statement timeout" });
+    renderList(client);
+    expect(screen.queryByText("ENT-2026-0001")).toBeNull();
+    expect(await screen.findByRole("alert")).toHaveTextContent(i18n.t("vehicleCenterUpgrade:timedOut"));
+    expect(mocks.list).toHaveBeenCalledTimes(2);
   });
 
   it("shows the new workflow labels in English when the application language changes", async () => {
@@ -350,6 +464,7 @@ describe("vehicle entry list visit workflow", () => {
     expect(await screen.findByText("ENT-2026-0001")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByRole("link", { name: "ENT-2026-0001" })).toHaveAttribute("href", "/vehicle-entry/inside");
+    expect(screen.queryByRole("button", { name: /^نسخ رقم/ })).toBeNull();
     fireEvent.keyDown(screen.getByRole("button", { name: "إجراءات إضافية · ENT-2026-0001" }), { key: "Enter" });
     expect(screen.getByRole("menuitem", { name: "الموقع والمراحل · ENT-2026-0001" })).toBeTruthy();
   });

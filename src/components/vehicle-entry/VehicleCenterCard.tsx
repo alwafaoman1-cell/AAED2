@@ -4,6 +4,7 @@ import { VehicleRearThumbnail } from "@/components/vehicles/VehicleRearThumbnail
 import { VehicleLabelCheckbox } from "./VehicleEntryLabelActions";
 import { VehicleCenterRowActions } from "./VehicleCenterRowActions";
 import { VehicleCenterRecordDetails } from "./VehicleCenterRecordDetails";
+import { PhoneWithCopy, PlateCopyButton } from "./VehicleContactCopy";
 import { VehicleVisitTiming } from "./VehicleVisitTiming";
 import "@/lib/i18n/vehicleCenterRefresh";
 import type { VehicleCenterTab, VisitStage } from "@/lib/vehicleVisitLifecycle";
@@ -31,9 +32,13 @@ export function VehicleCenterCard({ row, tab, thumbnail, selection, stageLabel, 
     <div className="flex min-w-0 items-center gap-3">
       <VehicleRearThumbnail size="card" url={thumbnail} alt={t("vehicleEntry.rearPhoto", { vehicle: model || number })} />
       <div className="min-w-0 flex-1 space-y-1">
-        <p className="break-words text-sm font-semibold" dir="auto">{model || "—"}</p>
-        <p className="w-fit rounded-md border border-border bg-muted/30 px-2 py-0.5 text-base font-bold" dir="ltr">{plate || "—"}</p>
-        <p className="truncate text-xs text-muted-foreground" dir="auto">{customer.name || "—"}</p>
+        <p className="w-fit max-w-full break-words text-sm font-semibold" dir="auto">{model || "—"}</p>
+        <div className="flex min-w-0 items-center gap-1">
+          <p className="min-w-0 break-words rounded-md border border-border bg-muted/30 px-2 py-0.5 text-base font-bold" dir="ltr">{plate || "—"}</p>
+          <PlateCopyButton vehicle={vehicle} />
+        </div>
+        <p className="w-fit max-w-full truncate text-xs text-muted-foreground" dir="auto">{customer.name || "—"}</p>
+        <div className="text-sm print:hidden"><PhoneWithCopy phone={customer.phone} /></div>
       </div>
     </div>
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">

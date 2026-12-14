@@ -11,9 +11,14 @@ describe("single repair-estimate document lifecycle", () => {
     const source = read("src/lib/uploadHtmlAsPdf.ts");
 
     expect(source).toContain('opts.category === "claim_estimate"');
-    expect(source).toContain("estimate-${contentHash}.pdf");
+    expect(source).toContain("saveRepairEstimatePdf");
+    expect(source).not.toContain("estimate-${contentHash}.pdf");
     expect(source).toContain("upsert: false");
-    expect(source).toContain("recordClaimEstimateDocument");
+    const guard = read("supabase/migrations/20261214133157_repair_estimate_working_file.sql");
+    expect(guard).toContain("public.record_claim_estimate_document(");
+    expect(guard).toContain("w.sealed");
+    expect(guard).toContain("CLAIM_ESTIMATE_BUSY");
+    expect(guard).toContain("CLAIM_ESTIMATE_UPLOAD_NOT_CONFIRMED");
     expect(source).toContain("/${stamp}-${safeName}.pdf`");
   });
 
@@ -51,9 +56,9 @@ describe("single repair-estimate document lifecycle", () => {
     expect(detail).toContain("prepareClaimEstimateNumber");
     expect(detail).not.toContain("computedClaimEstimateNumber");
     expect(detail).toContain('claimEstimateLifecycle.status === "modified_after_send"');
-    expect(detail).toContain("await markClaimEstimateSent(id)");
-    expect(email).toContain("onEstimateSent?: () => Promise<void>");
-    expect(email).toContain("await onEstimateSent()");
+    expect(detail).toContain("await sealRepairEstimate(id, ref, true)");
+    expect(email).toContain("await onEstimateSent(pending)");
+    expect(email.slice(email.indexOf("const handleSend"), email.indexOf("const handleCopyAll"))).not.toContain("await onEstimateSent(");
     expect(email).toContain("لم يتم تسجيل الإرسال");
   });
 

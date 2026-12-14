@@ -20,7 +20,7 @@ async function fixture() {
     { id: "document:original-1", kind: "source_document", sourceKind: "document_file", sourceId: "file-1", fileName: "Original Claim.pdf", mimeType: "application/pdf", byteSize: PDF.length, sha256: await sha256Hex(PDF), bucket: "temo-documents", storagePath: TENANT + "/operational/original.pdf" },
     { id: "media:original-2", kind: "vehicle_photo", sourceKind: "vehicle_media", sourceId: "media-2", fileName: "صورة المركبة.jpg", mimeType: "image/jpeg", byteSize: PHOTO.length, bucket: "vehicle-media", storagePath: TENANT + "/vehicle/original.jpg" },
   ], technicalDeclaration: { id: "declaration-1", revision: 1, sourceHash: "b".repeat(64), formData: { signature: "preserved" }, fileName: "Technical Declaration.pdf" }, warnings: [], limitBytes: 20 * 1024 * 1024 };
-  const state = { authenticated: true, active: true, enabled: true, configured: true, role: "insurance", resolverError: null as any, rateError: false,
+  const state = { seals: [] as boolean[], sealFailed: false, authenticated: true, active: true, enabled: true, configured: true, role: "insurance", resolverError: null as any, rateError: false,
     oauthFails: false, changeDuringRefresh: false, provider: "success", logInsertFails: false, attachmentLogFails: false, sentLogFails: false, logReadbackMissing: false,
     keys: new Map<string, any>(), logs: new Map<string, any>(), attachmentRows: [] as any[], downloaded: [] as string[], requests: [] as { url: string; options: RequestInit }[], mime: [] as Uint8Array[],
     unavailable: false, tampered: false, wrongSize: false, callerStorageDenied: false, fromEmail: "workshop@example.invalid", changeSenderDuringRefresh: false };
@@ -99,7 +99,13 @@ async function fixture() {
     return Response.json({ id: "gmail_test_123" });
   };
   const handler = createUnifiedMessageHandler({
-    createClient: (_url, key) => key === "anon" ? { storage: { from: (bucket: string) => ({ download: async (path: string) => state.callerStorageDenied ? { data: null, error: { code: "403" } } : admin.storage.from(bucket).download(path) }) }, auth: { getUser: async () => ({ data: { user: state.authenticated ? { id: USER } : null } }) } } : admin,
+    createClient: (_url, key) => key === "anon" ? { rpc: async (name: string, args: any) => {
+      expect(name).toBe("seal_repair_estimate");
+      expect(args.p_claim_id).toBe(CLAIM);
+      expect(args.p_revision).toBe(7);
+      state.seals.push(args.p_sent);
+      return state.sealFailed ? { error: "stale" } : { data: { path: args.p_path, revision: 7 } };
+    }, storage: { from: (bucket: string) => ({ download: async (path: string) => state.callerStorageDenied ? { data: null, error: { code: "403" } } : admin.storage.from(bucket).download(path) }) }, auth: { getUser: async () => ({ data: { user: state.authenticated ? { id: USER } : null } }) } } : admin,
     env: name => ({ SUPABASE_URL: "https://development.invalid", SUPABASE_ANON_KEY: "anon", SUPABASE_SERVICE_ROLE_KEY: "test-service" } as any)[name],
     request: request as typeof fetch,
     resolveClaimEngineerPacket: (async (context: any) => {
@@ -186,6 +192,21 @@ describe("claim engineer Gmail packet", () => {
     expect(JSON.stringify(result.body)).not.toContain("test-secret"); expect(JSON.stringify(result.body)).not.toContain("test-refresh");
     expect(f.state.requests).toHaveLength(0); expect(f.state.downloaded).toHaveLength(0); expect(f.state.logs.size).toBe(0);
   });
+  it.each(["success", "stale", "rejected"])("freezes exactly the selected working estimate before Gmail (%s)", async mode => {
+    const f = await fixture();
+    Object.assign(f.packet.attachments[0], { kind: "repair_estimate", bucket: "insurance-docs", estimateRevision: 7,
+      storagePath: TENANT + "/" + CLAIM + "/claim_estimate/working-abc.pdf" });
+    f.state.sealFailed = mode === "stale";
+    if (mode === "rejected") f.state.provider = "reject";
+    const response = await f.send();
+    expect(f.state.seals).toEqual(mode === "success" ? [false, true] : [false]);
+    if (mode === "stale") {
+      expect(response.body.error).toBe("claim_email_context_changed");
+      expect(f.state.downloaded).toHaveLength(0);
+      expect(f.state.requests).toHaveLength(0);
+    }
+  });
+
   it("sends ONE email with each exact original and technical PDF as separate named MIME parts", async () => {
     const f = await fixture(); const result = await f.send({ recipient_email: "attacker@example.invalid", subject: "untrusted subject", attachments: [{ url: "https://untrusted.invalid/file" }] });
     expect(result.body).toMatchObject({ ok: true, status: "sent", providerMessageId: "gmail_test_123" }); expect(result.body.logId).toBeTruthy();

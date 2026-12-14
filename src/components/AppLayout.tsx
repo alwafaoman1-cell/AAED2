@@ -34,7 +34,7 @@ export default function AppLayout() {
       <AppSidebar />
       <main className={`${mainOffset} transition-all duration-300`}>
         {/* Top bar — يترك مساحة لزر القائمة الموبايل ودعم safe-area للجوال/PWA */}
-        <div className="app-top-bar sticky top-0 z-30 flex items-center justify-between gap-1 sm:gap-2 ps-14 pe-2 sm:ps-16 sm:pe-4 md:pe-6 lg:px-8 min-h-12 pb-2 border-b border-border bg-background/80 backdrop-blur">
+        <div className="app-top-bar sticky top-0 z-30 flex items-center justify-between gap-1 sm:gap-2 ps-14 pe-2 sm:ps-16 sm:pe-4 md:pe-6 lg:px-8 min-h-12 pb-2 border-b border-border bg-background lg:bg-background/80 lg:backdrop-blur">
           <div className="flex shrink-0 items-center">
             <NavHistoryButtons />
           </div>

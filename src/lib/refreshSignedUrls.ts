@@ -67,6 +67,12 @@ async function requestSignedUrls(bucket: string, paths: string[]): Promise<Map<s
   return map;
 }
 
+// A failed/active write revokes access to the working file. Always ask
+// caller-scoped Storage again and never sign a missing working PDF via admin.
+function isWorkingEstimate(bucket: string, path: string) {
+  return bucket === "insurance-docs" && path.includes("/claim_estimate/working-");
+}
+
 /**
  * Refresh signed Storage URLs for paths in one bucket.
  * Uses in-memory TTL cache and in-flight de-duplication to avoid re-signing the
@@ -77,7 +83,19 @@ export async function refreshSignedUrls(
   paths: string[],
 ): Promise<Map<string, string>> {
   const map = new Map<string, string>();
-  const cleaned = Array.from(new Set(paths.filter((p) => !!p)));
+  const unique = Array.from(new Set(paths.filter((p) => !!p)));
+  const working = unique.filter(path => isWorkingEstimate(bucket, path));
+  if (working.length) {
+    try {
+      const { data, error } = await supabase.storage.from(bucket).createSignedUrls(working, 900);
+      if (!error) data?.forEach((row, i) => {
+        if (row.signedUrl) map.set(row.path || working[i], row.signedUrl + "&v=" + Date.now());
+      });
+    } catch {
+      // Keep other documents accessible. Never fall back to a cached draft URL.
+    }
+  }
+  const cleaned = unique.filter(path => !isWorkingEstimate(bucket, path));
   if (!cleaned.length) return map;
 
   const freshPaths: string[] = [];

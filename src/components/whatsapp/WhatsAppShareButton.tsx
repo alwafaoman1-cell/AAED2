@@ -34,6 +34,7 @@ interface Props {
   htmlContent?: string;
   /** Or pass a ready-made Blob */
   blob?: Blob;
+  prepareSharedPdf?: () => Promise<import("@/lib/whatsappShare").UploadPdfResult>;
   fileBaseName: string;
   subFolder?: string;
   /** رقم العميل المرتبط بالمستند — تُستخرج منه البادئة والرقم تلقائياً */
@@ -87,6 +88,7 @@ export default function WhatsAppShareButton({
   iconOnly = false,
   htmlContent,
   blob,
+  prepareSharedPdf,
   fileBaseName,
   subFolder = "shared",
   defaultPhone = "",
@@ -155,9 +157,9 @@ export default function WhatsAppShareButton({
     setBusy(true);
     try {
       await withWhatsAppWindow(sendMode, async intent => {
-        const b = await buildBlob();
-        if (!b) return;
-        const uploaded = await uploadPdfBlob(b, fileBaseName, subFolder);
+        const b = prepareSharedPdf ? null : await buildBlob();
+        if (!prepareSharedPdf && !b) return;
+        const uploaded = prepareSharedPdf ? await prepareSharedPdf() : await uploadPdfBlob(b!, fileBaseName, subFolder);
         if (!uploaded?.url) throw new Error(en ? "Document upload failed." : "تعذّر رفع الملف.");
         setDoneUrl(uploaded.url);
         if (manual) {
@@ -264,7 +266,7 @@ export default function WhatsAppShareButton({
           <div className="rounded-lg border border-border p-2.5 bg-secondary/30 text-[11px] text-muted-foreground space-y-1">
             <div><b>{fileBaseName}.pdf</b></div>
             <div>{manual
-              ? en ? "The file will be uploaded. Review its signed link in WhatsApp and press Send." : "سيُرفع الملف ويُضاف رابط مؤقت له في المحادثة. راجع الرسالة واضغط إرسال داخل واتساب."
+              ? en ? "Review the private document link in WhatsApp and press Send." : "راجع رابط الملف المؤقت واضغط إرسال داخل واتساب."
               : metaReady ? en ? "Send the PDF directly through Meta." : "إرسال ملف PDF مباشرة عبر Meta."
                 : en ? "Check the provider or select manual sending in Integrations." : "تحقق من المزوّد أو اختر التأكيد اليدوي في إعدادات التكاملات."}
             </div>

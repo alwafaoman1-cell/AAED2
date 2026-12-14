@@ -1,20 +1,26 @@
 import { useTheme } from "next-themes";
 import { Toaster as Sonner } from "sonner";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 type ToasterProps = React.ComponentProps<typeof Sonner>;
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme();
+  // The fixed menu button and close control occupy the top corners below lg.
+  const hasMobileMenu = useIsMobile(1024);
+  const bottom = "calc(max(var(--app-safe-area-bottom), var(--app-form-action-clearance, 0px), 24px) + 64px)";
 
   return (
     <Sonner
       theme={theme as ToasterProps["theme"]}
-      position="top-center"
+      position={hasMobileMenu ? "bottom-center" : "top-center"}
+      offset={{ top: "calc(var(--app-safe-area-top) + 24px)", bottom }}
+      mobileOffset={{ bottom }}
       className="toaster group"
       toastOptions={{
         classNames: {
           toast:
-            "group toast group-[.toaster]:bg-card group-[.toaster]:text-card-foreground group-[.toaster]:border-border group-[.toaster]:shadow-2xl group-[.toaster]:rounded-xl group-[.toaster]:px-4 group-[.toaster]:py-3",
+            "group toast backdrop-blur-lg group-[.toaster]:bg-card group-[.toaster]:text-card-foreground group-[.toaster]:border-border group-[.toaster]:shadow-2xl group-[.toaster]:rounded-xl group-[.toaster]:px-4 group-[.toaster]:py-3",
           title: "group-[.toast]:text-foreground group-[.toast]:font-semibold",
           description: "group-[.toast]:text-muted-foreground",
           actionButton:

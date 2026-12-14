@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import {
-  getVehicleCenterTab, listAllMatchingVehicleCenter, listVehicleVisitCenterPage,
+  countIdleApprovals, getVehicleCenterTab, listAllMatchingVehicleCenter, listVehicleVisitCenterPage,
   projectClaimWithoutEntry, resolveVehicleVisit, VEHICLE_CENTER_TABS, VISIT_STAGES,
 } from "@/lib/vehicleVisitLifecycle";
 
@@ -68,6 +68,53 @@ describe("canonical center custody classification", () => {
 });
 
 describe("bounded cloud paging contract", () => {
+  it("cancels the Supabase transport and frees the lane when navigating away from a stalled list", async () => {
+    const controller = new AbortController();
+    let aborted = false;
+    const abortSignal = vi.fn((signal: AbortSignal) => new Promise((resolve) => {
+      signal.addEventListener("abort", () => { aborted = true; resolve({ error: new Error("aborted") }); });
+    }));
+    mocks.rpc.mockReturnValueOnce({ abortSignal })
+      .mockResolvedValueOnce({ data: response([raw()]), error: null });
+    const first = listVehicleVisitCenterPage({ tab: "active", signal: controller.signal });
+    await vi.waitFor(() => expect(abortSignal).toHaveBeenCalledTimes(1));
+    const next = listVehicleVisitCenterPage({ tab: "in_workshop" });
+    await Promise.resolve();
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(aborted).toBe(true);
+    await expect(next).resolves.toMatchObject({ total: 1 });
+  });
+  it("requests only the idle total for the bell with no item or history read", async () => {
+    mocks.rpc.mockResolvedValue({ data: { total: 0, summaryOnly: true }, error: null });
+    await expect(countIdleApprovals()).resolves.toEqual({ total: 0 });
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith("vehicle_visit_center_page_v3", {
+      p_tenant_id: base.tenant_id, p_tab: "approval_idle", p_page: 1, p_page_size: 1,
+      p_filters: { summaryOnly: true },
+    });
+  });
+  it("validates an older bounded response without re-requesting it during rollout", async () => {
+    const item = raw(base, false, { entry_id: base.id, tenant_id: base.tenant_id, vehicle_id: base.vehicle_id, stage: "approved" });
+    const valid = { ...response([item]), pageSize: 1 };
+    mocks.rpc.mockResolvedValueOnce({ data: valid, error: null })
+      .mockResolvedValueOnce({ data: { ...valid, total: 4 }, error: null });
+    await expect(countIdleApprovals()).resolves.toEqual({ total: 1 });
+    await expect(countIdleApprovals()).rejects.toThrow("VEHICLE_CENTER_INVALID_RESPONSE");
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+  });
+  it.each([null, {}, { total: 1 }, { summaryOnly: true, total: -1 }, { summaryOnly: true, total: 1.5 },
+    { summaryOnly: true, total: 1, items: [] }])("rejects an invalid count without treating it as zero: %j", async (data) => {
+    mocks.rpc.mockResolvedValue({ data, error: null });
+    await expect(countIdleApprovals()).rejects.toThrow("VEHICLE_CENTER_INVALID_RESPONSE");
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+  });
+  it("propagates a statement timeout without issuing a fallback query", async () => {
+    const error = { code: "57014", message: "canceling statement due to statement timeout" };
+    mocks.rpc.mockResolvedValue({ error });
+    await expect(countIdleApprovals()).rejects.toBe(error);
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+  });
   it("accepts the confirmed review-return exit from all-scope plate search without a copied work order", async () => {
     const entry = {
       ...base, vehicle_location: "مع العميل", work_order_id: null, converted_work_order_id: null,

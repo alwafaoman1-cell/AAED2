@@ -22,6 +22,7 @@ import { claimDocLabel, type ClaimDocCategory } from "@/lib/uploadHtmlAsPdf";
 import { getTemplateSettings } from "@/lib/pdfGenerator";
 import { buildClaimArchiveHtml, type ArchiveSectionFile } from "@/lib/claimArchivePdf";
 import { refreshSignedUrls } from "@/lib/refreshSignedUrls";
+import { uniqueEstimateFiles } from "@/lib/claimEstimateLifecycle";
 import { mediaStorageKey, resolveVehicleMediaUrls } from "@/lib/vehicleMediaUrls";
 import { getClaimMedia } from "@/lib/insurance/claimMediaService";
 import { queryKeys } from "@/lib/queryKeys";
@@ -52,6 +53,7 @@ interface ArchiveFile {
   createdAt?: string;
   meta?: string;
   source?: ArchiveFileSource;
+  estimatePath?: string;
 }
 type SectionKey =
   | "reception"
@@ -138,7 +140,7 @@ export default function ClaimArchivePage() {
         .eq("claim_id", id!)
         .eq("action", "document_generated")
         .order("created_at", { ascending: false });
-      const generatedRows = genDocs || [];
+      const generatedRows = uniqueEstimateFiles(genDocs || []);
       const fresh = await refreshSignedUrls(
         "insurance-docs",
         generatedRows.map((d: any) => d.file_path).filter(Boolean),
@@ -211,12 +213,14 @@ export default function ClaimArchivePage() {
 
     data.canonicalMedia.forEach((media) => {
       if (!media.url || (media.media_type !== "image" && media.media_type !== "document")) return;
+      if (media.category === "claim_estimate" && data.genDocs.some(d => d.file_path === media.storage_path && d.fresh_url)) return;
       list.push({
         id: `media-${media.id}`, url: media.url,
         name: media.file_name || fileNameFromUrl(media.storage_path),
         kind: media.media_type === "image" ? "image" : "pdf",
         section: media.media_type === "image" ? "damage" : "documents",
         createdAt: media.uploaded_at || undefined,
+        estimatePath: media.category === "claim_estimate" ? media.storage_path : undefined,
         meta: media.caption || undefined,
       });
     });
@@ -294,7 +298,8 @@ export default function ClaimArchivePage() {
         section,
         createdAt: d.created_at,
         meta: claimDocLabel(cat, "ar"),
-        source: { type: "generated_doc", auditLogId: d.id, filePath: d.file_path || undefined },
+        estimatePath: cat === "claim_estimate" ? d.file_path : undefined,
+        source: cat === "claim_estimate" ? undefined : { type: "generated_doc", auditLogId: d.id, filePath: d.file_path || undefined },
       });
     });
 
@@ -366,15 +371,28 @@ export default function ClaimArchivePage() {
     if (f.kind === "pdf") setPreviewPdf(f);
     else handlePreview(f);
   };
-  const handleEmail = (f: ArchiveFile) => {
+  const handleEmail = async (f: ArchiveFile) => {
     const claim = data?.claim;
+    let url = f.url;
+    if (f.estimatePath?.includes("/claim_estimate/working-")) {
+      try {
+        const { estimateSignedUrl, sealRepairEstimate } = await import("@/lib/repairEstimate");
+        if (f.estimatePath === claim?.claim_estimate_storage_path) {
+          await sealRepairEstimate(claim.id, { path: f.estimatePath, revision: claim.claim_estimate_revision });
+        }
+        url = await estimateSignedUrl(f.estimatePath, f.id, 86400);
+      } catch {
+        toast.error("تعذّر تأكيد نسخة التقدير. حدّث الأرشيف قبل المشاركة.");
+        return;
+      }
+    }
     const subject = `Claim Archive — ${claim?.claim_number || ""} — ${f.name}`;
     const body = [
       `مرفق ملف من أرشيف المطالبة: ${claim?.claim_number || ""}`,
       `العميل: ${claim?.customer?.name || claim?.vehicle_owner_name || ""}`,
       `المركبة: ${claim?.vehicle?.plate_number || claim?.vehicle_plate || ""}`,
       ``,
-      `رابط الملف: ${f.url}`,
+      `رابط الملف: ${url}`,
     ].join("\n");
     const mail = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
     window.location.href = mail;

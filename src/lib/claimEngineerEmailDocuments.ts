@@ -40,6 +40,16 @@ export async function buildClaimEngineerDocumentPdf(document: ClaimEngineerGener
       break;
     }
     case "claim_estimate": {
+      if (data.snapshot && typeof data.snapshot === "object" && !Array.isArray(data.snapshot)) {
+        const { buildRepairEstimateHtml, loadRepairEstimateTerms, renderRepairEstimatePdf } = await import("./repairEstimate");
+        const number = String(data.estimateNumber || "");
+        if (!number) throw new Error("claim_email_frozen_source_unavailable");
+        const html = buildRepairEstimateHtml(data.snapshot as Record<string, unknown>, {
+          number, language, terms: await loadRepairEstimateTerms(),
+        });
+        return renderRepairEstimatePdf(html, number);
+      }
+      // Already-prepared packets from the previous function use the original payload.
       const { getClaimEstimateHtml } = await import("./insurancePdfTemplates");
       htmlContent = getClaimEstimateHtml(data as unknown as Parameters<typeof getClaimEstimateHtml>[0], language);
       break;

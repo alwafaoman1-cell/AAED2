@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { getVehicleEntryPresence } from "@/lib/vehicleEntryService";
 import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
+import { PhoneWithCopy } from "./VehicleContactCopy";
 
 export function VehicleCenterRecordDetails({ row, purposeLabel, statusLabel }: {
   row: any; purposeLabel: (row: any) => string; statusLabel: (status: string) => string;
@@ -10,7 +11,7 @@ export function VehicleCenterRecordDetails({ row, purposeLabel, statusLabel }: {
   const presence = getVehicleEntryPresence(row);
   const fields = [
     [t("vehicleEntry.arrival"), [row.arrival_date, vehicleEntryArrivalTime(row)].filter(Boolean).join(" ")],
-    [t("vehicleEntry.customer"), customer.name], [t("vehicleEntry.phone"), customer.phone],
+    [t("vehicleEntry.customer"), customer.name], [t("vehicleEntry.phone"), customer.phone && <PhoneWithCopy phone={customer.phone} />],
     [t("vehicleEntry.insurance"), row.insurance_snapshot?.company_name || row.insurance_company?.name],
     [t("vehicleEntry.deliveredBy"), row.delivered_by?.full_name], [t("vehicleEntry.purpose"), purposeLabel(row)],
     [t("vehicleVisit.technician"), order?.technician_name], [t("vehicleEntry.workOrder"), order?.order_number],

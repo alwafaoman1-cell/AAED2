@@ -15,6 +15,7 @@ export interface ClaimEngineerAttachment {
   sha256?: string;
   bucket: string;
   storagePath: string;
+  estimateRevision?: number;
   defaultSelected?: boolean;
 }
 export interface ClaimEngineerPacket {
@@ -132,7 +133,7 @@ export async function resolveClaimEngineerPacket(input: ClaimEngineerPacketInput
   if (input.testMode && role !== "admin") fail("claim_email_owner_test_forbidden");
   const templateId = claimEmailTemplateId(input.templateId);
   if (!UUID.test(tenantId) || !UUID.test(claimId) || (input.entryId && !UUID.test(input.entryId)) || !["en", "ar"].includes(language)) fail("claim_email_invalid_request");
-  const claim = await one(caller.from("insurance_claims").select("id,tenant_id,customer_id,vehicle_id,vehicle_entry_id,claim_number,insurance_company_id,insurance_company,insurance_employee_id,vehicle_make,vehicle_model,vehicle_plate,status,repair_stage,notes,inspection_id,job_order_id,auto_job_order_id,estimated_amount,estimated_cost,estimation_type,upl_items,approved_amount,deductible_amount,claim_estimate_number,claim_estimate_revision,claim_estimate_document_status,claim_estimate_modified_at,claim_estimate_generated_at,claim_estimate_content_hash,claim_estimate_storage_path,policy_number,estimate_date,created_at,updated_at,deleted_at")
+  const claim = await one(caller.from("insurance_claims").select("id,tenant_id,customer_id,vehicle_id,vehicle_entry_id,claim_number,insurance_company_id,insurance_company,insurance_employee_id,vehicle_make,vehicle_model,vehicle_plate,status,repair_stage,notes,inspection_id,job_order_id,auto_job_order_id,estimated_amount,estimated_cost,estimation_type,upl_items,approved_amount,deductible_amount,claim_estimate_number,claim_estimate_revision,claim_estimate_document_status,claim_estimate_modified_at,claim_estimate_generated_at,claim_estimate_content_hash,claim_estimate_storage_path,policy_number,policy_expiry_date,incident_date,incident_location,incident_description,adjuster_name,adjuster_phone,vehicle_owner_name,vehicle_owner_phone,estimate_date,created_at,updated_at,deleted_at")
     .eq("tenant_id", tenantId).eq("id", claimId).is("deleted_at", null), "claim_email_claim_unavailable");
   identity(claim, tenantId, "claim_email_claim_unavailable");
   if (claim.id !== claimId) fail("claim_email_claim_unavailable");

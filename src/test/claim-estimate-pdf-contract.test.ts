@@ -86,6 +86,12 @@ describe("claim estimate PDF template", () => {
     expect(html).not.toContain("damage-1.jpg");
   });
 
+  it.each(["ar", "en"] as const)("keeps the header and full LUMP SUM badge visible in %s", language => {
+    const html = getClaimEstimateHtml({ ...basePayload, estimationType: "lump_sum" }, language);
+    expect(html).toContain(".claim-estimate-page > .header{flex-shrink:0}");
+    expect(html).toMatch(/\.claim-estimate-page \.estimation-badge span\{[^}]*white-space:nowrap/);
+  });
+
   it("supports multiline pasted UPL items without replacing existing rows", () => {
     const source = readFileSync(new URL("../components/insurance/UplItemsEditor.tsx", import.meta.url), "utf8");
 

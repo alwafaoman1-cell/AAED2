@@ -11,6 +11,7 @@ import { Search, FileText, Eye, Download, ExternalLink, Archive } from "lucide-r
 import { claimDocLabel, type ClaimDocCategory } from "@/lib/uploadHtmlAsPdf";
 import ArchivedPdfPreviewDialog from "@/components/ArchivedPdfPreviewDialog";
 import { refreshSignedUrls } from "@/lib/refreshSignedUrls";
+import { uniqueEstimateFiles } from "@/lib/claimEstimateLifecycle";
 import { queryKeys } from "@/lib/queryKeys";
 
 interface ArchiveDoc {
@@ -40,7 +41,7 @@ export default function InsuranceDocumentsArchive() {
         .order("created_at", { ascending: false })
         .limit(500);
       if (error) throw error;
-      const rows = data || [];
+      const rows = uniqueEstimateFiles(data || []);
       const fresh = await refreshSignedUrls(
         "insurance-docs",
         rows.map((r: any) => r.file_path).filter(Boolean),

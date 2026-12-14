@@ -23,16 +23,20 @@ import { buildHtmlWithPageMarginStyle, detectOrientation } from "@/lib/pdfLayout
 import { getPdfPageDiagnostics, preparePagedPdfDocument, waitForPdfAssets } from "@/lib/pdfDocumentRenderer";
 import { PDF_HTML_SANDBOX, sanitizePdfHtml } from "@/lib/safeHtml";
 import { downloadPdfBlob } from "@/lib/pdfFileDownload";
+import PdfFileLinks from "@/components/PdfFileLinks";
 import { useTranslation } from "react-i18next";
 
 interface PdfPreviewDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   htmlContent: string;
+  /** PDF already rendered for this exact HTML. Reuse its bytes for printing and download. */
+  preparedBlob?: Blob;
+  prepareSharedPdf?: () => Promise<import("@/lib/whatsappShare").UploadPdfResult>;
   title: string;
   fileName?: string;
   /** Archive only after an explicit PDF download/print, never on preview/open. */
-  autoSave?: () => Promise<{ url: string; path: string } | null>;
+  autoSave?: (pdf: Blob) => Promise<{ url: string; path: string } | null>;
   onSaved?: (info: { url: string; path: string }) => void;
   /** رقم هاتف المستلم لأزرار المشاركة (يُستخرج تلقائياً للبادئة) */
   recipientPhone?: string;
@@ -54,13 +58,14 @@ const A4_LANDSCAPE_H = 794;
 /**
  * معاينة فورية للمستند:
  * - تعرض HTML الجاهز للطباعة مباشرة داخل iframe بدل توليد PDF ثم إعادة رسمه كصور
- * - الطباعة تتم من HTML نفسه بجودة نصوص عالية وبدون قيود blob/pdfjs
- * - PDF الحقيقي يُنشأ فقط عند التنزيل لتقليل زمن فتح المعاينة جذرياً
+ * - الطباعة والتنزيل يستخدمان ملف PDF واحداً يُجهّز عند الطلب
  */
 export default function PdfPreviewDialog({
   open,
   onOpenChange,
   htmlContent,
+  preparedBlob,
+  prepareSharedPdf,
   title,
   fileName,
   autoSave,
@@ -76,7 +81,8 @@ export default function PdfPreviewDialog({
   const [fullscreen, setFullscreen] = useState(false);
   const [savedUrl, setSavedUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
+  const [renderedBlob, setPdfBlob] = useState<Blob | null>(null);
+  const pdfBlob = preparedBlob ?? renderedBlob;
   const [pdfGenerating, setPdfGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState<number>(FIT_ZOOM);
@@ -190,12 +196,12 @@ export default function PdfPreviewDialog({
     };
   }, [open, archiveContext]);
 
-  const archiveAfterExport = useCallback((session: typeof archiveSessionRef.current): Promise<void> => {
+  const archiveAfterExport = useCallback((session: typeof archiveSessionRef.current, blob: Blob): Promise<void> => {
     if (!autoSave || !session || archiveSessionRef.current !== session || session.context !== archiveContext || session.saved) return Promise.resolve();
     if (session.pending) return session.pending;
     setSaving(true);
     session.pending = Promise.resolve()
-      .then(() => archiveSessionRef.current === session ? autoSave() : null)
+      .then(() => archiveSessionRef.current === session ? autoSave(blob) : null)
       .then((res) => {
         if (archiveSessionRef.current !== session) return;
         if (res?.url) {
@@ -302,28 +308,38 @@ export default function PdfPreviewDialog({
     const iframe = document.createElement("iframe");
     iframe.setAttribute("aria-hidden", "true");
     iframe.style.position = "fixed";
-    iframe.style.right = "0";
-    iframe.style.bottom = "0";
-    iframe.style.width = "0";
-    iframe.style.height = "0";
+    // Give the browser's PDF viewer a real viewport while keeping it out of the tab order.
+    iframe.tabIndex = -1;
+    iframe.style.left = "-10000px";
+    iframe.style.top = "0";
+    iframe.style.width = `${PREVIEW_WIDTH}px`;
+    iframe.style.height = `${PREVIEW_PAGE_HEIGHT}px`;
     iframe.style.border = "0";
 
     try {
       const blob = await ensurePdfBlob();
+      if (!archiveSession || archiveSessionRef.current !== archiveSession) return;
+      const printHint = en ? "Open the PDF and print from the viewer." : "افتح PDF للطباعة من عارض الملفات.";
+      if (navigator.pdfViewerEnabled === false) {
+        toast.info(printHint);
+        return;
+      }
       url = URL.createObjectURL(blob);
       iframe.src = url;
       iframe.onload = () => {
         setTimeout(() => {
+          if (!iframe.isConnected || archiveSessionRef.current !== archiveSession) return;
           try {
-            iframe.contentWindow?.focus();
+            if (!iframe.contentWindow) throw new Error("PDF viewer unavailable");
+            iframe.contentWindow.focus();
             iframe.contentWindow?.print();
           } catch {
-            window.open(url!, "_blank", "noopener,noreferrer");
+            toast.info(printHint);
           }
         }, 300);
       };
       document.body.appendChild(iframe);
-      void archiveAfterExport(archiveSession);
+      void archiveAfterExport(archiveSession, blob);
     } catch (e) {
       console.error(e);
       toast.error(en ? "The PDF could not be printed" : "تعذّرت طباعة ملف PDF");
@@ -347,9 +363,10 @@ export default function PdfPreviewDialog({
       // handled in ensurePdfBlob
       return;
     }
+    if (!archiveSession || archiveSessionRef.current !== archiveSession) return;
     try {
       downloadPdfBlob(blob, `${safeName}.pdf`);
-      void archiveAfterExport(archiveSession);
+      void archiveAfterExport(archiveSession, blob);
     } catch {
       const message = t("pdfDownload.saveFailed");
       setError(message);
@@ -459,6 +476,8 @@ export default function PdfPreviewDialog({
           <div className="flex items-center gap-1">
             {allowShare && <WhatsAppShareButton
               htmlContent={htmlContent}
+              prepareSharedPdf={prepareSharedPdf}
+              blob={preparedBlob}
               fileBaseName={safeName}
               subFolder="shared"
               triggerLabel={en ? "WhatsApp" : "واتساب"}
@@ -485,6 +504,14 @@ export default function PdfPreviewDialog({
           </div>
         </div>
 
+        {pdfBlob && (
+          <div className="shrink-0 border-b border-border px-3">
+            <PdfFileLinks blob={pdfBlob} fileName={`${safeName}.pdf`} onExport={() => {
+              setError(null);
+              void archiveAfterExport(archiveSessionRef.current, pdfBlob);
+            }} />
+          </div>
+        )}
         {documentOptions && <div className="shrink-0 border-b border-border px-3 py-2">{documentOptions}</div>}
 
         {/* Body */}

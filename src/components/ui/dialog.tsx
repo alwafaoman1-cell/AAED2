@@ -42,7 +42,7 @@ const DialogContent = React.forwardRef<
   const { t } = useTranslation();
   // على الجوال: نعرض كصفحة كاملة من الأسفل بأقصى قدر من المساحة (UX أسرع للإدخال)
   const mobileClasses =
-    "fixed inset-x-0 bottom-0 top-2 z-50 flex flex-col gap-3 border-t-2 bg-background p-4 pb-24 shadow-2xl rounded-t-2xl overflow-y-auto duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom max-w-full";
+    "fixed inset-x-0 bottom-0 top-[calc(var(--app-safe-area-top)+0.5rem)] z-50 flex flex-col gap-3 border-t-2 bg-background p-4 pb-24 shadow-2xl rounded-t-2xl overflow-y-auto duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom max-w-full";
   const desktopClasses =
     "fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border bg-background p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 sm:rounded-lg";
 

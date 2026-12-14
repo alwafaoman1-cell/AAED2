@@ -195,7 +195,12 @@ export default function PortalDeliveryPanel(props: Props) {
     });
     return () => { alive.current = false; current = false; };
   }, [token, session, target, receipt, retry, onAccessError]);
-  useEffect(() => { if (target) heading.current?.focus(); }, [target]);
+  useEffect(() => {
+    if (!target || !heading.current) return;
+    // Avoid re-centering the page when a delivery link opens an already visible heading.
+    heading.current.focus({ preventScroll: true });
+    heading.current.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [target]);
 
   async function openDocument(input?: DeliveryConfirmation) {
     if (!row || working.current) return;

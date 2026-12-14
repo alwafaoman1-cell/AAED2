@@ -8,6 +8,7 @@ import {hasConfirmedVehicleEntryWorkOrderLink} from "@/lib/vehicleEntryWorkOrder
 import {isVehicleVisitAwaitingArrival} from "@/lib/vehicleVisitIntake";
 import { hasVehicleVisitManagerPresenceAttestation } from "@/lib/vehicleVisitManagerProjection";
 import { getArchivedCancelledClaimReturnEntryId } from "@/lib/vehicleCancelledClaimReturn";
+import { runVehicleCenterRead } from "@/lib/vehicleCenterReads";
 
 export const VISIT_STAGES = ["arrived", "approved", "in_progress", "ready", "delivered", "cancelled", "needs_review"] as const;
 export type VisitStage = typeof VISIT_STAGES[number];
@@ -86,6 +87,8 @@ export interface VehicleCenterFilters {
   stage?: VisitStage | "all";
 }
 export interface VehicleCenterPageRequest {
+  signal?: AbortSignal;
+  background?: boolean;
   tab: VehicleCenterReadScope;
   page?: number;
   pageSize?: number;
@@ -118,8 +121,18 @@ export function getVehicleCenterTab(visit: VehicleVisitItem): VehicleCenterTab {
   return presence === "with_customer" && visit.hasSignedTemporaryRelease ? "with_customer" : "needs_review";
 }
 
-/** No unbounded fallback: missing candidate RPC is a visible release prerequisite. */
-export async function listVehicleVisitCenterPage(request: VehicleCenterPageRequest): Promise<VehicleCenterPage> {
+export function listVehicleVisitCenterPage(request: VehicleCenterPageRequest): Promise<VehicleCenterPage> {
+  return readVehicleCenter(request, false);
+}
+
+/** Reuse the authorized 72-hour predicate. Never fetch a second page for a count. */
+export function countIdleApprovals(signal?: AbortSignal): Promise<{ total: number }> {
+  return readVehicleCenter({ tab: "approval_idle", page: 1, pageSize: 1, signal, background: true }, true);
+}
+
+function readVehicleCenter(request: VehicleCenterPageRequest, summaryOnly: false): Promise<VehicleCenterPage>;
+function readVehicleCenter(request: VehicleCenterPageRequest, summaryOnly: true): Promise<{ total: number }>;
+async function readVehicleCenter(request: VehicleCenterPageRequest, summaryOnly: boolean) {
   const tenantId = await getCurrentTenantId();
   if (!tenantId) throw new Error("TENANT_NOT_FOUND");
   const tabsInScope = centerTabsInScope(request.tab);
@@ -127,12 +140,37 @@ export async function listVehicleVisitCenterPage(request: VehicleCenterPageReque
   const page = Math.max(1, Math.trunc(request.page || 1));
   const maxPageSize = request.tab === "active" ? VEHICLE_CENTER_RECENT_PAGE_SIZE : 100;
   const pageSize = Math.max(1, Math.min(maxPageSize, Math.trunc(request.pageSize || 30)));
-  const { data, error } = await supabase.rpc("vehicle_visit_center_page_v3" as any, {
-    p_tenant_id: tenantId, p_tab: request.tab, p_page: page, p_page_size: pageSize,
-    p_filters: request.filters || {},
-  } as any);
+  const signal = request.signal ?? new AbortController().signal;
+  const { data, error } = await runVehicleCenterRead(signal, async () => {
+    const query = supabase.rpc("vehicle_visit_center_page_v3" as any, {
+      p_tenant_id: tenantId, p_tab: request.tab, p_page: page, p_page_size: pageSize,
+      p_filters: summaryOnly ? { summaryOnly: true } : request.filters || {},
+    } as any);
+    // Keep the database deadline intact. This additional bound covers a
+    // stalled transport, and navigation cancels the HTTP read immediately.
+    const transport = new AbortController();
+    const cancel = () => transport.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(() => transport.abort(new DOMException("Vehicle center network timeout", "TimeoutError")), 30_000);
+    try {
+      const response = await (query.abortSignal?.(transport.signal) ?? query);
+      if (transport.signal.aborted) throw transport.signal.reason;
+      return response;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+    }
+  }, request.background ? "count" : "list");
   if (error) throw error;
   const result = data as any;
+  if (summaryOnly && result?.summaryOnly === true) {
+    if (!Number.isSafeInteger(result.total) || result.total < 0 || Object.keys(result).length !== 2) {
+      throw new Error("VEHICLE_CENTER_INVALID_RESPONSE");
+    }
+    return { total: result.total as number };
+  }
+  // A pre-upgrade v3 ignores summaryOnly and returns a normal bounded page.
+  // Verify its entire contract before accepting the total during rollout.
   const isApprovalIdle = request.tab === "approval_idle";
   const needsActiveCustody = request.tab === "overdue" || isApprovalIdle;
   const needsRecordedEntry = request.tab === "active" || needsActiveCustody;
@@ -173,7 +211,7 @@ export async function listVehicleVisitCenterPage(request: VehicleCenterPageReque
     || items.length > result.total || result.technicians.some((value: unknown) => typeof value !== "string")) {
     throw new Error("VEHICLE_CENTER_INVALID_RESPONSE");
   }
-  return { ...result, items } as VehicleCenterPage;
+  return summaryOnly ? { total: result.total as number } : { ...result, items } as VehicleCenterPage;
 }
 
 /** Explicit all-matching export, bounded per request and fail-closed on drift/limits. */

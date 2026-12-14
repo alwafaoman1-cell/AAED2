@@ -58,6 +58,21 @@ function fixture() {
 }
 
 describe("claim engineer attachment packet metadata", () => {
+  it("requires the claim's own insurer and engineer even when the visit was completed later", async () => {
+    const f = fixture();
+    const claim = f.tables.insurance_claims[0];
+    Object.assign(claim, { insurance_company: "Insurer", insurance_company_id: null, insurance_employee_id: null });
+    f.tables.vehicle_entries[0].insurance_snapshot = { company_name: "Insurer", employee_id: ENGINEER };
+    const before = JSON.stringify(f.tables);
+    await expect(f.run()).rejects.toThrow("claim_email_engineer_mismatch");
+    expect(JSON.stringify(f.tables)).toBe(before);
+    claim.insurance_company_id = id(42);
+    await expect(f.run()).rejects.toThrow("claim_email_engineer_mismatch");
+    claim.insurance_company_id = COMPANY;
+    await expect(f.run()).rejects.toThrow("claim_email_engineer_required");
+    claim.insurance_employee_id = ENGINEER;
+    expect((await f.run()).recipient.id).toBe(ENGINEER);
+  });
   it("offers an immutable signed-entry snapshot, technical default per template, and priority original defaults", async () => {
     const f = fixture(); f.sign(); const before = JSON.stringify(f.tables);
     const packet = await f.run();
@@ -106,7 +121,33 @@ describe("claim engineer attachment packet metadata", () => {
     const f = fixture(); Object.assign(f.tables.insurance_claims[0], { claim_estimate_number: "EST-CHANGED", claim_estimate_revision: 2, claim_estimate_document_status: "modified_after_send", estimated_cost: 42, estimation_type: "lump_sum" });
     f.tables.vehicle_media.push({ ...f.tables.vehicle_media[0], id: id(251), media_type: "document", category: "claim_estimate", source: "generated_claim_document", mime_type: "application/pdf", file_name: "Old estimate.pdf", file_size: 15, storage_path: `${TENANT}/${CLAIM}/claim_estimate/current-estimate.pdf` });
     const packet = await f.run(); expect(packet.attachments.some(item => item.id === `media:${id(251)}`)).toBe(false);
-    expect(packet.generatedDocuments.find(item => item.id === `claim-estimate:${CLAIM}`)).toMatchObject({ kind: "repair_estimate", defaultSelected: true, data: { lumpSumAmount: 42 } });
+    expect(packet.generatedDocuments.find(item => item.id === `claim-estimate:${CLAIM}`)).toMatchObject({ kind: "repair_estimate", defaultSelected: true, data: {
+      lumpSumAmount: 42, estimationType: "lump_sum", snapshot: { estimated_cost: 42, estimation_type: "lump_sum" },
+    } });
+  });
+  it("keeps an unnumbered historical revision renderable by claim reference without allocating a number", async () => {
+    const f = fixture();
+    const claim = f.tables.insurance_claims[0];
+    Object.assign(claim, { claim_estimate_number: null, claim_estimate_revision: 1, claim_estimate_generated_at: "2026-07-02T00:00:00Z" });
+    const data = (await f.run()).generatedDocuments.find(item => item.id === `claim-estimate:${CLAIM}`)?.data;
+    expect(data).toMatchObject({ estimateNumber: null, claimNumber: claim.claim_number, vehicle: { plate: "61905/M" } });
+    expect(data).not.toHaveProperty("snapshot");
+    expect(claim.claim_estimate_number).toBeNull();
+  });
+  it("keeps the legacy flat estimate and its UPL items available alongside the new PDF snapshot", async () => {
+    const f = fixture();
+    const items = [{ description: "Repair door", quantity: 2, unit_price: 12.5 }];
+    Object.assign(f.tables.insurance_claims[0], { claim_estimate_number: "EST-UPL", estimate_date: "2026-12-13",
+      estimation_type: "upl", upl_items: items, approved_amount: 25, deductible_amount: 5, policy_number: "P-1", insurance_company: "Insurer" });
+    f.tables.vehicle_entries[0].customer_snapshot = { name: "Customer", phone: "12345678" };
+    const packet = await f.run();
+    expect(packet.generatedDocuments.find(item => item.id === `claim-estimate:${CLAIM}`)?.data).toMatchObject({
+      estimateNumber: "EST-UPL", claimNumber: f.tables.insurance_claims[0].claim_number, date: "2026-12-13",
+      insuranceCompany: "Insurer", policyNumber: "P-1", customerName: "Customer", customerPhone: "12345678",
+      vehicle: { make: "Honda", model: "Accord", plate: "61905/M" }, estimationType: "upl", uplItems: items,
+      approvedAmount: 25, deductibleAmount: 5, damagePhotos: [],
+      snapshot: { vehicle: { brand: "Honda", plate_number: "61905", plate_letters: "M" }, estimation_type: "upl", upl_items: items },
+    });
   });
   it("offers the exact-visit saved inspection, preserves findings and rejects unsafe photo sources", async () => {
     const f = fixture(); f.tables.insurance_claims[0].inspection_id = id(550); f.tables.insurance_claims[0].repair_stage = "waiting_parts"; f.tables.insurance_claims[0].status = "pending";

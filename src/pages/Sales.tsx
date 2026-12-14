@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useState } from "react";
 import { FileText, Plus, DollarSign, Receipt, Eye, ArrowLeftRight, Edit, Trash2, CheckCircle2, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,8 @@ const statusColors: Record<string, string> = {
 };
 
 export default function Sales() {
+  const { i18n } = useTranslation();
+  const language = i18n.language.startsWith("en") ? "en" : "ar";
   const [docs, setDocs] = useState<DocItem[]>(initialDocs);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorMode, setEditorMode] = useState<"invoice" | "quote">("invoice");
@@ -390,8 +393,8 @@ export default function Sales() {
       vehicleInfo: insuranceForm.vehicleInfo || undefined,
       incidentDate: insuranceForm.incidentDate || undefined,
       incidentDescription: insuranceForm.incidentDescription || undefined,
-    }));
-    setPreviewTitle(`تقدير تكلفة للتأمين ${estimateNumber}`);
+    }, language));
+    setPreviewTitle(`${language === "en" ? "Insurance estimate" : "تقدير تكلفة للتأمين"} ${estimateNumber}`);
     setInsuranceSource(null);
     setShowPreview(true);
   }

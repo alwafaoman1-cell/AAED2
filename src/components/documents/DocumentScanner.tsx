@@ -359,7 +359,7 @@ export default function DocumentScanner({ open, onClose, onExtract, submitLabel 
   }
 
   return <Dialog open={open} onOpenChange={(value) => { if (!value && !busy) onClose(); }}>
-    <DialogContent className={`!fixed !inset-0 !flex !h-[100dvh] !max-h-[100dvh] !w-screen !max-w-none !translate-x-0 !translate-y-0 !flex-col !gap-2 !overflow-hidden !rounded-none !border-0 !p-2 !pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:!p-4 ${selected ? "bg-background" : "bg-slate-950 text-white"}`} dir={english ? "ltr" : "rtl"}>
+    <DialogContent className={`!fixed !inset-x-0 !bottom-0 !top-[var(--app-safe-area-top)] !flex !h-[calc(100dvh-var(--app-safe-area-top))] !max-h-[100dvh] !w-screen !max-w-none !translate-x-0 !translate-y-0 !flex-col !gap-2 !overflow-hidden !rounded-none !border-0 !p-2 !pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:!p-4 ${selected ? "bg-background" : "bg-slate-950 text-white"}`} dir={english ? "ltr" : "rtl"}>
       <DialogHeader className="shrink-0 pr-10 text-start"><DialogTitle className="flex items-center gap-2 text-base sm:text-lg"><ScanLine size={20} className="text-teal-500" />{english ? "TEMO Document Scanner" : "ماسح المستندات TEMO"}<span className="text-xs font-normal opacity-70">{pages.length}/8</span></DialogTitle><DialogDescription className="sr-only">{english ? "Capture, straighten, enhance and combine document pages into a PDF." : "صوّر صفحات المستند وصحّح منظورها وحسّنها واجمعها في ملف PDF."}</DialogDescription></DialogHeader>
       <input ref={galleryRef} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={async (event) => {
         for (const file of Array.from(event.target.files || [])) {

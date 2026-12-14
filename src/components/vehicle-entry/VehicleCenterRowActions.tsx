@@ -1,7 +1,7 @@
 import { VehicleReviewReturnAction } from "./VehicleReviewReturnAction";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ClipboardCheck, FileText, LogIn, MapPin, MoreHorizontal } from "lucide-react";
+import { Calculator, ClipboardCheck, FileText, LogIn, MapPin, MoreHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/contexts/AuthContext";
 import { useWorkflowRequirements } from "@/hooks/useWorkflowRequirements";
@@ -37,6 +37,13 @@ export function VehicleCenterRowActions({ row, tab, details, onOpen }: {
         <DropdownMenuItem onSelect={() => onOpen(row)} aria-label={`${t("vehicleVisit.manageLocationAndStage")} · ${number}`}><MapPin className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleVisit.manageLocationAndStage")}</DropdownMenuItem>
         {details && <DropdownMenuItem onSelect={() => setDetailsOpen(true)}><FileText className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleCenterMobile.visitDetails")}</DropdownMenuItem>}
         <DropdownMenuItem asChild><Link to={recordUrl}>{t("vehicleCenterMobile.openRecord")}</Link></DropdownMenuItem>
+        {!row._claimOnly && (row.insurance_claim_id || row.converted_claim_id || row.claim?.id || row.converted_claim?.id)
+          && hasRole("admin", "manager", "insurance", "supervisor") && <Can module="Insurance/Claims" action="Create/Edit" strict>
+            <DropdownMenuItem asChild><Link to={recordUrl} state={{ openRepairEstimate: row.id }}>
+              <Calculator className="me-2 h-4 w-4" aria-hidden="true" />
+              {i18n.language.startsWith("en") ? "Repair estimate & PDF" : "تقدير الإصلاح وتحميل PDF"}
+            </Link></DropdownMenuItem>
+          </Can>}
         {canInspectVehicleEntry(row, tab) && <Can module="Insurance Inspection" action="Create/Edit"><DropdownMenuItem asChild>
           <Link to={vehicleEntryInspectionPath(row.id)} aria-label={t("vehicleEntryInspection:actionFor", { number: row.entry_number })}><ClipboardCheck className="me-2 h-4 w-4" aria-hidden="true" />{t("vehicleEntryInspection:action")}</Link>
         </DropdownMenuItem></Can>}

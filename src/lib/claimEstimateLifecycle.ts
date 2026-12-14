@@ -73,6 +73,18 @@ export interface ClaimEstimateNumberState {
   historical_conflict: boolean;
 }
 
+/** Audit rows are a change history. In an archive show each physical file
+ * once, preserving separate legacy and sealed paths. Input is newest first. */
+export function uniqueEstimateFiles<T extends { category: string | null; file_path: string | null }>(rows: T[]) {
+  const seen = new Set<string>();
+  return rows.filter(row => {
+    if (row.category !== "claim_estimate" || !row.file_path) return true;
+    if (seen.has(row.file_path)) return false;
+    seen.add(row.file_path);
+    return true;
+  });
+}
+
 export async function getClaimEstimateNumberState(claimId: string, reserve = false): Promise<ClaimEstimateNumberState> {
   const { data, error } = await supabase.rpc(
     (reserve ? "reserve_claim_estimate_number" : "get_claim_estimate_number_state") as never,

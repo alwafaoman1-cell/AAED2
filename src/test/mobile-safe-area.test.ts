@@ -2,6 +2,27 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 describe("shared mobile status-bar inset", () => {
+  it("uses the browser's safe viewport and a non-overlapping installed status bar", () => {
+    const html = readFileSync("index.html", "utf8");
+    expect(html).toMatch(/name="viewport"[^>]*viewport-fit=auto/);
+    expect(html).toContain('name="apple-mobile-web-app-status-bar-style" content="default"');
+  });
+
+  it("reserves the standalone inset once, separately from the staff toolbars", () => {
+    const app = readFileSync("src/App.tsx", "utf8");
+    const css = readFileSync("src/index.css", "utf8");
+    const standalone = app.split('className="standalone-safe-area"')[1]?.split("</Route>")[0];
+    expect(standalone).toContain('path="/customer/vehicle/:token"');
+    expect(standalone).toContain('path="/vehicle-entry/sign/:token"');
+    expect(standalone).toContain('path="/auth"');
+    expect(standalone).not.toContain("SupervisorApp");
+    expect(standalone).not.toContain("AppLayout");
+    expect(css).toMatch(/\.standalone-safe-area\s*\{\s*padding-block-start: var\(--app-safe-area-top\)/);
+    expect(css).toContain("scroll-padding-block-start: var(--app-safe-area-top)");
+    expect(css).toContain("height: var(--app-safe-area-top)");
+    expect(css).toMatch(/@media \(hover: hover\) and \(pointer: fine\)\s*\{\s*::-webkit-scrollbar/);
+  });
+
   it("does not force the English toolbar back into RTL", () => {
     const css = readFileSync("src/index.css", "utf8");
     expect(css).not.toMatch(/html\s*\{\s*direction:\s*rtl/);

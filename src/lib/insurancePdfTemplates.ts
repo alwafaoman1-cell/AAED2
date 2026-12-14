@@ -13,21 +13,17 @@ import {
   type PdfTemplateSettings,
   type PdfDocumentLanguage,
   pdfLanguageLabel,
-  pdfLanguageStyles,
 } from "./pdfGenerator";
 import { buildZatcaQrDataUrl } from "./zatcaQr";
 import { renderWithCustomTemplate } from "./printTemplates/resolver";
 import { vehicleColorToEn } from "./vehicleColors";
-import { toEnglishDigits } from "./numberUtils";
-
-export interface ClaimVehicleInfo {
-  make?: string | null;
-  model?: string | null;
-  plate?: string | null;
-  year?: number | null;
-  color?: string | null;
-  vin?: string | null;
-}
+import {
+  baseStyles, footerHtml, headerHtml, insuranceBanner, vehicleCard, wrapHtml,
+  renderRepairEstimate, type ClaimVehicleInfo,
+} from "./insurancePdfLayout";
+import { escapeHtml as e } from "./safeHtml";
+export type { ClaimVehicleInfo } from "./insurancePdfLayout";
+export { escapeHtml } from "./safeHtml";
 
 export interface UplItem {
   description: string;
@@ -55,6 +51,7 @@ export interface ClaimEstimatePayload {
   uplItems?: UplItem[];
   approvedAmount?: number | null;
   deductibleAmount?: number;
+  terms?: string | null;
   notes?: string | null;
   damagePhotos?: string[];
   showEstimateBadge?: boolean;
@@ -93,113 +90,6 @@ export interface ClaimDeliveryPayload {
   deliveryPhotos?: string[];
   satisfactionPhotos?: string[];
   notes?: string | null;
-}
-
-// ─── Shared Styles (مطابقة لروح pdfGenerator) ───────────────────
-function adjustColor(hex: string, amount: number): string {
-  const num = parseInt(hex.replace("#", ""), 16);
-  const r = Math.min(255, Math.max(0, (num >> 16) + amount));
-  const g = Math.min(255, Math.max(0, ((num >> 8) & 0x00ff) + amount));
-  const b = Math.min(255, Math.max(0, (num & 0x0000ff) + amount));
-  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
-}
-
-/** يهرّب القيم المُدخلة من المستخدم قبل إدراجها داخل HTML لمنع XSS. */
-export function escapeHtml(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-const e = escapeHtml;
-
-function baseStyles(s: PdfTemplateSettings) {
-  return `
-    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@300;400;500;600;700&family=Inter:wght@400;500;600;700&display=swap');
-    *{margin:0;padding:0;box-sizing:border-box}
-    body{font-family:'Noto Sans Arabic','Inter','Segoe UI',Tahoma,sans-serif;direction:rtl;color:#1a1a2e;background:#f8f9fa;padding:0}
-    .page{width:210mm;min-height:297mm;margin:8mm auto;background:white;padding:10mm 12mm 14mm;box-shadow:0 2px 20px rgba(0,0,0,0.1);position:relative;overflow:visible}
-    .header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid ${s.primaryColor};padding-bottom:10px;margin-bottom:14px;break-inside:avoid;page-break-inside:avoid}
-    .company-info h1{font-size:17px;font-weight:700;color:#1a1a2e;margin-bottom:2px}
-    .company-info .en-name{font-size:11.5px;color:#444;font-weight:600;margin-bottom:4px;font-family:'Inter',sans-serif}
-    .company-info .details{font-size:8.8px;color:#888;line-height:1.55}
-    .doc-badge{background:linear-gradient(135deg,${s.primaryColor},${adjustColor(s.primaryColor,-15)});color:white;padding:8px 16px;border-radius:7px;text-align:center;min-width:145px}
-    .doc-badge .label-ar{font-size:11px;opacity:0.95;font-weight:600}
-    .doc-badge .label-en{font-size:9px;opacity:0.85;font-family:'Inter',sans-serif;text-transform:uppercase;letter-spacing:0.5px}
-    .doc-badge .number{font-size:17px;font-weight:700;direction:ltr;font-family:'Inter',sans-serif;margin:3px 0}
-    .doc-badge .date{font-size:9.5px;opacity:0.85;font-family:'Inter',sans-serif;direction:ltr}
-
-    .insurance-banner{display:flex;align-items:center;gap:12px;padding:10px 13px;background:linear-gradient(135deg,#0d47a1,#1976d2);color:white;border-radius:9px;margin-bottom:12px;break-inside:avoid;page-break-inside:avoid}
-    .insurance-banner .icon{width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,0.18);display:flex;align-items:center;justify-content:center;font-size:22px}
-    .insurance-banner .info{flex:1}
-    .insurance-banner .info .label{font-size:10px;opacity:0.85;text-transform:uppercase;letter-spacing:0.4px}
-    .insurance-banner .info .name{font-size:15px;font-weight:700;margin-top:2px}
-    .insurance-banner .meta{text-align:left;font-size:11px;line-height:1.6;direction:ltr}
-
-    .vehicle-card{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#fff8e1;border:2px solid #ffd54f;border-radius:9px;margin-bottom:12px;break-inside:avoid;page-break-inside:avoid}
-    .vehicle-card .left{flex:1}
-    .vehicle-card .left .lbl{font-size:10px;color:#8a6d3b;text-transform:uppercase;letter-spacing:0.4px}
-    .vehicle-card .left .val{font-size:15px;font-weight:700;color:#5d4037;margin-top:2px}
-    .vehicle-card .right{display:grid;grid-template-columns:auto auto;gap:4px 16px;font-size:11.5px;color:#5d4037}
-    .vehicle-card .right .k{color:#8a6d3b}
-    .vehicle-card .right .v{font-weight:600}
-    .vehicle-plate{display:inline-block;padding:5px 14px;background:white;border:2px solid #5d4037;border-radius:6px;font-family:'Inter',monospace;font-weight:700;font-size:15px;letter-spacing:1px;direction:ltr}
-
-    .section-title{font-size:12.5px;font-weight:600;color:${s.primaryColor};border-right:3px solid ${s.primaryColor};padding-right:9px;margin:14px 0 8px 0;break-after:avoid;page-break-after:avoid}
-    .info-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 22px;margin-bottom:12px}
-    .info-row{display:flex;gap:8px;font-size:11.5px;padding:3px 0}
-    .info-row .label{color:#888;min-width:120px;font-weight:500}
-    .info-row .value{color:#1a1a2e;font-weight:600;flex:1}
-
-    table{width:100%;border-collapse:collapse;margin:9px 0;font-size:11px;page-break-inside:auto}
-    thead{display:table-header-group}
-    tfoot{display:table-footer-group}
-    tr,td,th{page-break-inside:avoid;break-inside:avoid}
-    thead th{background:#1a1a2e;color:white;padding:7px 8px;text-align:right;font-weight:600;font-size:10px}
-    thead th:first-child{border-radius:0 6px 6px 0}
-    thead th:last-child{border-radius:6px 0 0 6px}
-    tbody td{padding:7px 8px;border-bottom:1px solid #eee}
-
-    .totals-box{margin-top:12px;margin-right:auto;width:300px;border:2px solid #eee;border-radius:8px;overflow:hidden;break-inside:avoid;page-break-inside:avoid}
-    .totals-row{display:flex;justify-content:space-between;align-items:center;padding:7px 14px;font-size:11.5px}
-    .totals-row:not(:last-child){border-bottom:1px solid #eee}
-    .totals-row .amount{font-family:'Inter',sans-serif;font-weight:600;direction:ltr}
-    .totals-row.total{background:linear-gradient(135deg,${s.primaryColor},${adjustColor(s.primaryColor,-15)});color:white;font-weight:700;font-size:13.5px}
-
-    .qr-area{display:flex;justify-content:space-between;align-items:flex-end;margin-top:14px;gap:16px;break-inside:avoid;page-break-inside:avoid}
-    .qr-area .qr-img{width:120px;height:120px;border:1px solid #eee;padding:4px;background:white}
-    .qr-area .legal{font-size:9.5px;color:#777;line-height:1.7;flex:1}
-    .qr-area .legal strong{color:#333}
-
-    .photos-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
-    .photos-grid .ph{position:relative;border:1px solid #eee;border-radius:6px;overflow:hidden;aspect-ratio:4/3;background:#f8f8f8}
-    .photos-grid .ph img{width:100%;height:100%;object-fit:cover;display:block}
-    .photos-grid .ph .cap{position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,0.55);color:white;padding:3px 6px;font-size:9px;text-align:center}
-
-    .signature-area{margin-top:6px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;break-inside:avoid;page-break-inside:avoid}
-    .signature-area .sig{border:1px dashed #bbb;border-radius:5px;padding:4px;text-align:center;min-width:0}
-    .signature-area .sig .name{font-size:7.6px;font-weight:600;margin-bottom:2px;color:#333}
-    .signature-area .sig .area{height:24px;display:flex;align-items:center;justify-content:center}
-    .signature-area .sig .area img{max-height:22px;max-width:100%;object-fit:contain}
-    .signature-area .sig .lbl{font-size:6.8px;color:#777;margin-top:2px}
-
-    .notes-box{margin-top:9px;padding:7px 10px;background:#f8f9fa;border-radius:6px;border-right:3px solid ${s.primaryColor};font-size:9px;color:#555;line-height:1.5}
-    .footer{position:static!important;margin-top:2mm;text-align:center;font-size:6.5px;color:#8a94a6;border-top:1px solid #e5e7eb;padding-top:1mm;line-height:1.25;break-inside:avoid;page-break-inside:avoid;clear:both}
-    .watermark{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-30deg);font-size:78px;font-weight:700;color:rgba(13,71,161,0.05);pointer-events:none;white-space:nowrap;font-family:'Inter',sans-serif}
-    .stamp-bottom-right{position:static!important;margin-top:4mm;width:auto;opacity:0.92;text-align:center;break-inside:avoid;page-break-inside:avoid;clear:both}
-    .stamp-bottom-right img{max-width:52mm;max-height:16mm;object-fit:contain}
-    .estimation-badge{display:flex;justify-content:center;margin-top:14px}
-    .estimation-badge span{display:inline-block;padding:6px 28px;border:3px solid #0d47a1;color:#0d47a1;font-size:20pt;font-weight:900;letter-spacing:5px;direction:ltr;border-radius:6px;background:rgba(13,71,161,0.04)}
-
-    @media print{body{background:white;padding:0}.page{margin:0;box-shadow:none;width:210mm;min-height:297mm;overflow:visible;break-after:page;page-break-after:always}.page:last-child{break-after:auto;page-break-after:auto}}
-  `;
-}
-
-function wrapHtml(title: string, styles: string, body: string, language?: PdfDocumentLanguage) {
-  return `<!DOCTYPE html><html lang="${language === "en" ? "en" : "ar"}" dir="${language === "en" ? "ltr" : "rtl"}"><head><meta charset="UTF-8"/><title>${toEnglishDigits(title)}</title><style>${styles}${pdfLanguageStyles(language)}</style></head><body>${toEnglishDigits(body)}</body></html>`;
 }
 
 function money3(value: number): string {
@@ -474,69 +364,6 @@ function renderReferenceInsuranceInvoice(p: {
   return wrapHtml(`Tax Invoice ${p.invoiceNumber}`, referenceInsuranceInvoiceStyles(), body);
 }
 
-function headerHtml(s: PdfTemplateSettings, labelAr: string, labelEn: string, num: string, date: string, language?: PdfDocumentLanguage) {
-  const logo = s.logoUrl
-    ? `<img src="${s.logoUrl}" alt="logo" style="max-height:62px;max-width:140px;object-fit:contain;margin-bottom:8px;display:block;" />`
-    : "";
-  return `
-    <div class="header">
-      <div class="company-info">
-        ${logo}
-        <h1>${language === "en" ? s.companyNameEn : s.companyName}</h1>
-        ${language === "en" ? "" : `<div class="en-name">${s.companyNameEn}</div>`}
-        <div class="details">
-          ${pdfLanguageLabel("السجل التجاري / CR:", "CR:", language)} ${s.commercialReg}<br/>
-          ${pdfLanguageLabel("الرقم الضريبي / VAT:", "VAT:", language)} ${s.vatNumber}<br/>
-          ${s.phone} • ${s.email}<br/>
-          ${language === "en" ? (s.addressEn || "") : s.address}
-        </div>
-      </div>
-      <div class="doc-badge">
-        ${language === "en" ? "" : `<div class="label-ar">${labelAr}</div>`}
-        <div class="label-en">${labelEn}</div>
-        <div class="number">${num}</div>
-        <div class="date">${date}</div>
-      </div>
-    </div>`;
-}
-
-function insuranceBanner(insuranceCompany: string, claimNumber: string, policyNumber?: string | null, language?: PdfDocumentLanguage) {
-  return `
-    <div class="insurance-banner">
-      <div class="icon">🛡️</div>
-      <div class="info">
-        <div class="label">${pdfLanguageLabel("شركة التأمين / Insurance Provider", "Insurance Provider", language)}</div>
-        <div class="name">${e(insuranceCompany)}</div>
-      </div>
-      <div class="meta">
-        <div>Claim #: <b>${e(claimNumber)}</b></div>
-        ${policyNumber ? `<div>Policy: <b>${e(policyNumber)}</b></div>` : ""}
-      </div>
-    </div>`;
-}
-
-function vehicleCard(v: ClaimVehicleInfo, language?: PdfDocumentLanguage) {
-  const title = [v.make, v.model].filter(Boolean).join(" ") || "—";
-  return `
-    <div class="vehicle-card">
-      <div class="left">
-        <div class="lbl">${pdfLanguageLabel("المركبة / Vehicle", "Vehicle", language)}</div>
-        <div class="val">${e(title)} ${v.year ? `· ${e(v.year)}` : ""}</div>
-        ${v.color ? `<div style="margin-top:4px;font-size:11px;color:#8a6d3b">${pdfLanguageLabel("اللون:", "Color:", language)} <b>${e(v.color)}</b></div>` : ""}
-        ${v.vin ? `<div style="margin-top:2px;font-size:10px;color:#8a6d3b;direction:ltr;text-align:right">VIN: <b>${e(v.vin)}</b></div>` : ""}
-      </div>
-      <div class="right">
-        <div class="k">${pdfLanguageLabel("رقم اللوحة", "Plate Number", language)}</div>
-        <div class="v"><span class="vehicle-plate">${e(v.plate || "—")}</span></div>
-      </div>
-    </div>`;
-}
-
-
-function footerHtml(s: PdfTemplateSettings, language?: PdfDocumentLanguage) {
-  return `<div class="footer">${language === "en" ? "" : `${s.companyName} • `}${s.companyNameEn} • © ${new Date().getFullYear()}</div>`;
-}
-
 function stampBlock(s: PdfTemplateSettings, on: boolean) {
   if (!s.stampEnabled || !on || !s.stampUrl) return "";
   return `<div class="signature-area"><div class="sig"><div class="name">التوقيع / Signature</div><div class="area">${s.signatureUrl ? `<img src="${s.signatureUrl}" alt="signature" />` : ""}</div><div class="lbl">${s.responsibleName || "Authorized Signature"}</div></div><div class="sig"><div class="name">ختم الشركة / Company Stamp</div><div class="area"><img src="${s.stampUrl}" alt="stamp" /></div></div></div>`;
@@ -545,181 +372,68 @@ function stampBlock(s: PdfTemplateSettings, on: boolean) {
 // ─────────────────────────────────────────────────────────────────
 // 1) تقدير المطالبة
 // ─────────────────────────────────────────────────────────────────
-export function getClaimEstimateHtml(p: ClaimEstimatePayload, language?: PdfDocumentLanguage): string {
-  // ملاحظة: تم تعطيل القالب المخصص لتقدير المطالبة لتوحيد الشكل الجديد
-  // لكلا النوعين LUMP SUM و UPL مع الحفاظ على الختم لكل واحد.
+export function getClaimEstimateHtml(p: ClaimEstimatePayload, language: PdfDocumentLanguage = "ar"): string {
   const s = getTemplateSettings();
-  const text = (legacy: string, english: string) => pdfLanguageLabel(legacy, english, language);
-  const styles = `${baseStyles(s)}
-    .claim-estimate-page{padding:8mm 10mm 9mm;display:flex;flex-direction:column;min-height:297mm;color:#0f172a;font-size:11.5px;font-weight:500;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
-    .claim-estimate-page .header{padding-bottom:6px;margin-bottom:7px;border-bottom-width:2px;align-items:flex-start}
-    .claim-estimate-page .company-info h1{font-size:17px;line-height:1.15;margin-bottom:1px;color:#111827}
-    .claim-estimate-page .company-info .en-name{font-size:12px;line-height:1.2;margin-bottom:2px;color:#111827;font-weight:700}
-    .claim-estimate-page .company-info .details{font-size:9.3px;line-height:1.35;color:#374151;font-weight:500}
-    .claim-estimate-page .doc-badge{min-width:135px;padding:7px 13px;border-radius:5px}
-    .claim-estimate-page .doc-badge .number{font-size:15.5px;margin:1px 0;letter-spacing:.2px}
-    .claim-estimate-page .doc-badge .label-ar{font-size:10.7px}
-    .claim-estimate-page .doc-badge .label-en,.claim-estimate-page .doc-badge .date{font-size:9px}
-    .claim-estimate-page .insurance-banner{padding:7px 10px;margin-bottom:7px;border-radius:6px}
-    .claim-estimate-page .insurance-banner .icon{width:28px;height:28px;font-size:15px}
-    .claim-estimate-page .insurance-banner .info .name{font-size:14.5px;line-height:1.2}
-    .claim-estimate-page .insurance-banner .info .label,.claim-estimate-page .insurance-banner .meta{font-size:10px;line-height:1.35}
-    .claim-estimate-page .vehicle-card{padding:7px 10px;margin-bottom:7px;border-radius:6px}
-    .claim-estimate-page .vehicle-card .left .lbl{font-size:10px}
-    .claim-estimate-page .vehicle-card .left .val{font-size:14px;line-height:1.2}
-    .claim-estimate-page .vehicle-card .right{font-size:10.6px;gap:2px 10px}
-    .claim-estimate-page .vehicle-plate{padding:3px 10px;font-size:13.5px;border-width:1px;border-radius:4px}
-    .claim-estimate-page .section-title{font-size:12.5px;margin:7px 0 4px;padding-right:7px;border-right-width:2px;color:#b98111}
-    .claim-estimate-page .info-grid{gap:2px 14px;margin-bottom:6px}
-    .claim-estimate-page .info-row{font-size:10.8px;padding:1px 0;gap:5px}
-    .claim-estimate-page .info-row .label{min-width:85px;color:#475569}
-    .claim-estimate-page table{margin:4px 0;font-size:11px;line-height:1.3;color:#0f172a}
-    .claim-estimate-page thead th{padding:5px 6px;font-size:10px;font-weight:800}
-    .claim-estimate-page tbody td{padding:5px 6px;color:#111827}
-    .claim-estimate-page .totals-box{margin-top:6px;width:275px;border-width:1px;border-radius:5px}
-    .claim-estimate-page .totals-row{padding:5px 10px;font-size:10.8px}
-    .claim-estimate-page .totals-row.total{font-size:12px}
-    .claim-estimate-page .estimation-badge{margin-top:7px}
-    .claim-estimate-page .estimation-badge span{padding:4px 18px;border-width:2px;font-size:16pt;letter-spacing:4px;border-radius:4px}
-    .claim-estimate-page .notes-box{margin-top:8px;padding:6px 8px;font-size:10px;line-height:1.5;border-right-width:2px;border-radius:5px;color:#334155}
-    .claim-estimate-page .signature-area{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:9px;direction:ltr}
-    .claim-estimate-page .signature-area .sig{padding:5px;border-radius:5px;direction:rtl;min-width:0}
-    .claim-estimate-page .signature-area .sig .name{font-size:8.6px;margin-bottom:3px;color:#111827}
-    .claim-estimate-page .signature-area .sig .area{height:30px}
-    .claim-estimate-page .signature-area .sig .area img{max-height:28px}
-    .claim-estimate-page .signature-area .sig .lbl{font-size:7.5px;margin-top:2px}
-    .claim-estimate-page .footer{margin-top:auto;padding-top:1.5mm;font-size:7px}
-    @media print{.claim-estimate-page{padding:8mm 10mm 9mm;min-height:297mm;break-after:auto;page-break-after:auto}}
-  `;
-  const documentNumber = p.estimateNumber || p.claimNumber;
-  const estimateTypeLabel =
-    p.estimationType === "upl"
-      ? text("بنود التقدير (UPL)", "Estimate Items (UPL)")
-      : p.estimationType === "lump_sum"
-        ? text("التقدير الإجمالي (Lump Sum)", "Lump Sum Estimate")
-        : text("تقدير أولي تلقائي / Initial Estimate", "Initial Estimate");
-  const estimateBadge =
-    p.estimationType === "upl" ? "UPL" : p.estimationType === "lump_sum" ? "LUMP SUM" : "INITIAL";
-  const showEstimateBadge = (p.showEstimateBadge ?? true) && (p.estimationType === "upl" || p.estimationType === "lump_sum");
-  const showStampAndSignature = showEstimateBadge;
-  const estimateSectionTitle =
-    p.estimationType === "upl"
-      ? text("بنود التقدير (UPL)", "Estimate Items (UPL)")
-      : p.estimationType === "lump_sum"
-        ? text("التقدير الإجمالي (Lump Sum)", "Lump Sum Estimate")
-        : text("تقدير أولي تلقائي / Initial Estimate", "Initial Estimate");
-
-  let itemsHtml = "";
-  let subtotal = 0;
-
-  if (p.estimationType === "upl" && p.uplItems?.length) {
-    itemsHtml = `
-      <table>
-        <thead>
-          <tr>
-            <th style="width:8%">#</th>
-            <th>${text("البند / Item", "Item")}</th>
-            <th style="width:12%">${text("الكمية", "Qty")}</th>
-            <th style="width:18%">${text("سعر الوحدة", "Unit Price")}</th>
-            <th style="width:18%">${text("الإجمالي", "Total")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${p.uplItems
-            .map((it, i) => {
-              const total = (Number(it.quantity) || 0) * (Number(it.unit_price) || 0);
-              subtotal += total;
-              return `<tr>
-                <td>${i + 1}</td>
-                <td>${it.description}</td>
-                <td>${it.quantity}</td>
-                <td style="font-family:'Inter';direction:ltr">${it.unit_price.toFixed(3)}</td>
-                <td style="font-family:'Inter';direction:ltr"><b>${total.toFixed(3)}</b></td>
-              </tr>`;
-            })
-            .join("")}
-        </tbody>
-      </table>`;
-  } else {
-    subtotal = p.lumpSumAmount || 0;
-    const lineDescription = p.estimationType === "auto"
-      ? `${language === "en" ? "" : "تقدير أولي تلقائي حسب المبلغ المدخل<br/>"}<span style="color:#888;font-size:10px">Initial automatic estimate based on the entered amount. Not stamped until converted to UPL or Lump Sum.</span>`
-      : `${language === "en" ? "" : "تقدير شامل لإصلاح أضرار المركبة بناءً على المعاينة الفنية<br/>"}<span style="color:#888;font-size:10px">Lump-sum estimation based on technical inspection</span>`;
-    itemsHtml = `
-      <table>
-        <thead><tr><th>${text("الوصف / Description", "Description")}</th><th style="width:25%">${text("الإجمالي / Total", "Total")}</th></tr></thead>
-        <tbody>
-          <tr>
-            <td>${lineDescription}</td>
-            <td style="font-family:'Inter';direction:ltr;font-weight:700">${subtotal.toFixed(3)} OMR</td>
-          </tr>
-        </tbody>
-      </table>`;
-  }
-
-  const deductible = p.deductibleAmount || 0;
-  const netAmount = subtotal - deductible;
-
-  const body = `
-    <div class="page claim-estimate-page">
-      ${s.showWatermark ? `<div class="watermark">ESTIMATE</div>` : ""}
-      ${headerHtml(s, "تقدير مطالبة", "CLAIM ESTIMATE", p.claimNumber, p.date, language)}
-      <div class="info-row" style="justify-content:flex-end;margin:-6px 0 8px;font-family:'Inter',sans-serif;direction:ltr"><span class="label">Estimate No</span><span class="value">${e(documentNumber)}</span><span style="display:none">${e(estimateTypeLabel)} ${e(estimateBadge)}</span></div>
-      ${insuranceBanner(p.insuranceCompany, p.claimNumber, p.policyNumber, language)}
-      ${vehicleCard(p.vehicle, language)}
-
-      <div class="section-title">${text("بيانات الحادث / Incident Information", "Incident Information")}</div>
-      <div class="info-grid">
-        ${p.incidentDate ? `<div class="info-row"><span class="label">${text("تاريخ التقدير", "Estimate Date")}</span><span class="value">${p.incidentDate}</span></div>` : ""}
-        ${p.incidentLocation ? `<div class="info-row"><span class="label">${text("موقع الحادث", "Incident Location")}</span><span class="value">${p.incidentLocation}</span></div>` : ""}
-        ${p.policyExpiry ? `<div class="info-row"><span class="label">${text("انتهاء الوثيقة", "Policy Expiry")}</span><span class="value">${p.policyExpiry}</span></div>` : ""}
-        ${p.adjusterName ? `<div class="info-row"><span class="label">${text("المُسوِّي", "Adjuster")}</span><span class="value">${p.adjusterName} ${p.adjusterPhone ? `(${p.adjusterPhone})` : ""}</span></div>` : ""}
-        ${p.customerName ? `<div class="info-row"><span class="label">${text("مالك المركبة", "Vehicle Owner")}</span><span class="value">${p.customerName} ${p.customerPhone ? `(${p.customerPhone})` : ""}</span></div>` : ""}
-      </div>
-      ${p.incidentDescription ? `<div class="notes-box"><b>${text("وصف الحادث:", "Incident Description:")}</b> ${p.incidentDescription}</div>` : ""}
-
-      <div class="section-title">${estimateSectionTitle}</div>
-      ${p.estimationType === "auto" ? `<div class="notes-box"><b>Initial Estimate:</b> ${text("تقدير أولي تلقائي حسب المبلغ المدخل، ولا يحمل ختم الورشة حتى يتم تحويله إلى UPL أو Lump Sum.", "Based on the entered amount. Not stamped until converted to UPL or Lump Sum.")}</div>` : ""}
-      ${itemsHtml}
-
-      <div class="totals-box">
-        <div class="totals-row"><span>${text("الإجمالي المقدّر / Estimated", "Estimated")}</span><span class="amount">${subtotal.toFixed(3)} OMR</span></div>
-        ${deductible > 0 ? `<div class="totals-row"><span>${text("التحمّل / Deductible", "Deductible")}</span><span class="amount">- ${deductible.toFixed(3)}</span></div>` : ""}
-        ${p.approvedAmount != null ? `<div class="totals-row"><span>${text("المعتمد من التأمين / Approved", "Approved")}</span><span class="amount" style="color:#2e7d32">${Number(p.approvedAmount).toFixed(3)}</span></div>` : ""}
-        <div class="totals-row total"><span>${text("الصافي المستحق / Net Due", "Net Due")}</span><span class="amount">${netAmount.toFixed(3)} OMR</span></div>
-      </div>
-      ${showEstimateBadge ? `<div class="estimation-badge"><span>${p.estimationType === "upl" ? "UPL" : "LUMP SUM"}</span></div>` : ""}
-
-      ${p.notes ? `<div class="notes-box"><b>${text("ملاحظات:", "Notes:")}</b> ${p.notes}</div>` : ""}
-
-      ${showStampAndSignature ? `<div class="signature-area">
-        <div class="sig">
-          <div class="name">${text("المُقدِّر / Estimator", "Estimator")}</div>
-          <div class="area">${s.signatureUrl ? `<img src="${s.signatureUrl}" alt="signature"/>` : ""}</div>
-          <div class="lbl">${s.responsibleName || text("اسم المسؤول", "Responsible person")}</div>
-        </div>
-        <div class="sig">
-          <div class="name">${text("ختم الورشة / Workshop Stamp", "Workshop Stamp")}</div>
-          <div class="area">${s.stampUrl ? `<img src="${s.stampUrl}" alt="stamp"/>` : ""}</div>
-          <div class="lbl">${language === "en" ? s.companyNameEn : s.companyName}</div>
-        </div>
-        <div class="sig">
-          <div class="name">${text("مندوب التأمين / Insurance Rep", "Insurance Rep")}</div>
-          <div class="area"></div>
-          <div class="lbl">${text("التوقيع والختم", "Signature and stamp")}</div>
-        </div>
-      </div>` : ""}
-      ${footerHtml(s, language)}
-    </div>`;
-  // Fixed A4 pagination and global signature sizing can exhaust this column's
-  // flex space. A clipped flex item otherwise has a zero automatic minimum and
-  // can hide every amount. Keep new explicit-language summaries at content size;
-  // the shared paginator can move content to another page instead of losing it.
-  const financialSummaryStyles = language === "ar" || language === "en" ? `
-    .claim-estimate-page > .totals-box{flex:0 0 auto;min-height:min-content;overflow:visible}
-    .claim-estimate-page > .signature-area{grid-template-columns:repeat(3,minmax(0,1fr))!important}
-  ` : "";
-  return wrapHtml(`${text("تقدير", "Estimate")} ${p.claimNumber}`, styles + financialSummaryStyles, body, language);
+  const text = (ar: string, en: string) => pdfLanguageLabel(ar, en, language);
+  const upl = p.estimationType === "upl";
+  const auto = !upl && p.estimationType !== "lump_sum";
+  const badge = !auto && (p.showEstimateBadge ?? true) ? (upl ? "UPL" : "LUMP SUM") : undefined;
+  const itemsHeading = upl
+    ? text("بنود التقدير (UPL)", "Estimate Items (UPL)")
+    : auto
+      ? text("تقدير أولي تلقائي / Initial Estimate", "Initial Estimate")
+      : text("التقدير الإجمالي (Lump Sum)", "Lump Sum Estimate");
+  const lineDescription = auto
+    ? text("تقدير أولي تلقائي حسب المبلغ المدخل، ولا يحمل ختم الورشة حتى يتم تحويله إلى UPL أو Lump Sum.", "Initial automatic estimate based on the entered amount. Not stamped until converted to UPL or Lump Sum.")
+    : text("تقدير شامل لإصلاح أضرار المركبة بناءً على المعاينة الفنية", "Lump-sum estimation based on technical inspection");
+  const items = upl ? p.uplItems : undefined;
+  const subtotal = items?.length
+    ? items.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0)
+    : Number(p.lumpSumAmount || 0);
+  const deductible = Number(p.deductibleAmount || 0);
+  const contact = (name?: string | null, phone?: string | null) => name && phone ? `${name} (${phone})` : name || phone;
+  return renderRepairEstimate({
+    claimEstimate: true,
+    number: p.estimateNumber || p.claimNumber,
+    date: p.date,
+    title: { ar: "تقدير مطالبة", en: "CLAIM ESTIMATE" },
+    company: p.insuranceCompany,
+    claim: p.claimNumber,
+    policy: p.policyNumber,
+    vehicle: language === "en" ? { ...p.vehicle, color: vehicleColorToEn(p.vehicle.color) } : p.vehicle,
+    detailsHeading: text("بيانات الحادث / Incident Information", "Incident Information"),
+    fields: [
+      [text("تاريخ الحادث", "Incident Date"), p.incidentDate],
+      [text("موقع الحادث", "Incident Location"), p.incidentLocation],
+      [text("انتهاء الوثيقة", "Policy Expiry"), p.policyExpiry],
+      [text("المُسوِّي", "Adjuster"), contact(p.adjusterName, p.adjusterPhone)],
+      [text("مالك المركبة", "Vehicle Owner"), contact(p.customerName, p.customerPhone)],
+    ],
+    incident: p.incidentDescription,
+    itemsHeading,
+    columns: items?.length
+      ? ["#", text("البند / Item", "Item"), text("الكمية", "Qty"), text("سعر الوحدة", "Unit Price"), text("الإجمالي", "Total")]
+      : [text("الوصف / Description", "Description"), text("الإجمالي / Total", "Total")],
+    descriptionColumn: items?.length ? 1 : 0,
+    rows: items?.length ? items.map((item, i) => [
+      i + 1, item.description, item.quantity, Number(item.unit_price || 0).toFixed(3),
+      (Number(item.quantity || 0) * Number(item.unit_price || 0)).toFixed(3),
+    ]) : [[lineDescription, `${subtotal.toFixed(3)} OMR`]],
+    totals: [
+      [text("الإجمالي المقدّر / Estimated", "Estimated"), `${subtotal.toFixed(3)} OMR`],
+      [text("التحمّل / Deductible", "Deductible"), deductible > 0 ? `- ${deductible.toFixed(3)}` : null],
+      [text("المعتمد من التأمين / Approved", "Approved"), p.approvedAmount != null ? Number(p.approvedAmount).toFixed(3) : null],
+      [text("الصافي المستحق / Net Due", "Net Due"), `${(subtotal - deductible).toFixed(3)} OMR`],
+    ],
+    badge,
+    terms: p.terms,
+    notes: p.notes,
+    signers: badge ? [
+      { title: text("المُقدِّر / Estimator", "Estimator"), image: s.signatureUrl, caption: s.responsibleName || text("اسم المسؤول", "Responsible person") },
+      { title: text("ختم الورشة / Workshop Stamp", "Workshop Stamp"), image: s.stampUrl, caption: text(s.companyName, s.companyNameEn) },
+      { title: text("مندوب التأمين / Insurance Rep", "Insurance Rep"), caption: text("التوقيع والختم", "Signature and stamp") },
+    ] : [],
+  }, language);
 }
 
 // ─────────────────────────────────────────────────────────────────

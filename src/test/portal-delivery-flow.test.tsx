@@ -76,6 +76,25 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("customer portal delivery handoff", () => {
+  it("focuses the linked delivery without centering a visible heading under the phone toolbar", async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    try {
+      mount();
+      await unlock();
+      const heading = await screen.findByRole("heading", { name: "Vehicle delivery confirmation" });
+      expect(heading).toHaveFocus();
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    } finally {
+      focus.mockRestore();
+      if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
   it.each(["ar", "en"])("opens the right approved visit after verification and signs the corrected recipient in %s", async language => {
     api.language = language; mount();
     expect(api.rpc).not.toHaveBeenCalled(); expect(api.photos).not.toHaveBeenCalled();

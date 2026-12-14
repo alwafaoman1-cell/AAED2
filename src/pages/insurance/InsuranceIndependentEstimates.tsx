@@ -23,8 +23,7 @@ import {
 } from "@/hooks/useInsuranceEstimates";
 import { useInsuranceCompanies } from "@/hooks/useInsuranceCompanies";
 import { getInsuranceEstimateHtml } from "@/lib/pdfGenerator";
-import { openSanitizedPdfWindow, openAndPrintWindow } from "@/lib/safePdfWindow";
-import { generatePdfFromHtml } from "@/lib/htmlToPdf";
+import { useEstimateOutput } from "@/pages/estimates/useEstimateOutput";
 import PdfPreviewDialog from "@/components/PdfPreviewDialog";
 import { toast } from "sonner";
 import AiExtractButton from "@/components/ai/AiExtractButton";
@@ -66,6 +65,7 @@ export default function InsuranceIndependentEstimates() {
   const navigate = useNavigate();
   const { i18n } = useTranslation();
   const isArabic = i18n.language.startsWith("ar");
+  const output = useEstimateOutput(isArabic ? "ar" : "en");
   const dateLabel = isArabic ? "تاريخ التقدير" : "Estimate date";
   const numberLabel = isArabic ? "رقم التقدير" : "Estimate number";
   const { data: estimates = [], isLoading } = useInsuranceEstimates();
@@ -259,7 +259,7 @@ export default function InsuranceIndependentEstimates() {
             tax: 0,
           }))
         : [{
-            description: "تقدير إجمالي للإصلاح",
+            description: isArabic ? "تقدير إجمالي للإصلاح" : "Lump sum repair estimate",
             quantity: 1,
             unitPrice: Number(e.lump_sum_amount || 0),
             discount: 0,
@@ -280,34 +280,13 @@ export default function InsuranceIndependentEstimates() {
       total: subtotal,
       notes: e.notes || undefined,
       insuranceCompany: e.insurance_company || "—",
-      claimNumber: e.claim_number || e.estimate_number,
+      claimNumber: e.claim_number || "",
       vehiclePlate: e.vehicle_plate || undefined,
       vehicleInfo: [e.vehicle_make, e.vehicle_model, e.vehicle_year].filter(Boolean).join(" "),
       incidentDate: e.incident_date || undefined,
       incidentDescription: e.incident_description || undefined,
       customTerms: e.terms_text || undefined,
-    });
-  }
-
-  function handlePrint(e: IndependentEstimate) {
-    const html = buildEstimateHtml(e);
-    const win = openAndPrintWindow(html);
-    if (!win) {
-      toast.error("المتصفح منع فتح النافذة. اضغط 'تحميل PDF' بدلاً من ذلك.");
-    }
-  }
-
-  async function handleDownloadPdf(e: IndependentEstimate) {
-    try {
-      toast.loading("جاري تحضير PDF...", { id: "pdf-est" });
-      await generatePdfFromHtml({
-        htmlContent: buildEstimateHtml(e),
-        fileName: `Estimate-${e.estimate_number}`,
-      });
-      toast.success("تم تحميل PDF", { id: "pdf-est" });
-    } catch (err: any) {
-      toast.error(err?.message || "فشل توليد PDF", { id: "pdf-est" });
-    }
+    }, isArabic ? "ar" : "en");
   }
 
   async function handleConvert(e: IndependentEstimate) {
@@ -405,10 +384,10 @@ export default function InsuranceIndependentEstimates() {
                   <Button size="sm" variant="outline" onClick={() => openEdit(e)} className="gap-1 h-7 text-xs">
                     <Edit3 size={12} /> تعديل
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => handlePrint(e)} className="gap-1 h-7 text-xs">
-                    <Printer size={12} /> طباعة
+                  <Button size="sm" variant="outline" onClick={() => output("print", e.estimate_number, () => buildEstimateHtml(e))} className="gap-1 h-7 text-xs">
+                    <Printer size={12} /> {isArabic ? "طباعة" : "Print"}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => handleDownloadPdf(e)} className="gap-1 h-7 text-xs">
+                  <Button size="sm" variant="outline" onClick={() => output("download", e.estimate_number, () => buildEstimateHtml(e))} className="gap-1 h-7 text-xs">
                     <Download size={12} /> PDF
                   </Button>
                   {e.status !== "converted" && (
@@ -715,7 +694,7 @@ export default function InsuranceIndependentEstimates() {
           open={!!previewEstimate}
           onOpenChange={(o) => !o && setPreviewEstimate(null)}
           htmlContent={buildEstimateHtml(previewEstimate)}
-          title={`تقدير ${previewEstimate.estimate_number}`}
+          title={`${isArabic ? "تقدير" : "Estimate"} ${previewEstimate.estimate_number}`}
           fileName={`Estimate-${previewEstimate.estimate_number}`}
         />
       )}

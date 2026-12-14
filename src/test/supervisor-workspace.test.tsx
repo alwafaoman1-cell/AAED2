@@ -226,6 +226,7 @@ describe("supervisor active-tab loading", () => {
     await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Vehicles overdue by more than 25 days" }));
     expect(await screen.findByRole("article", { name: /ENT-LATE/ })).toBeTruthy();
+    expect(mocks.page.mock.calls[0][0].signal.aborted).toBe(true);
     expect(mocks.page).toHaveBeenCalledTimes(2);
     expect(mocks.page).toHaveBeenNthCalledWith(2, expect.objectContaining({ tab: "overdue", page: 1 }));
   });
@@ -234,7 +235,7 @@ describe("supervisor active-tab loading", () => {
       visit({ id: `entry-${index}`, entry_number: `ENT-RECENT-${index}` })), total: 32 });
     renderWorkspace();
     await waitFor(() => expect(mocks.page.mock.calls.filter(([request]) => request.tab === "active")).toHaveLength(1));
-    expect(mocks.page).toHaveBeenCalledWith({ tab: "active", page: 1, pageSize: 10, filters: { channel: "all", stage: "all" } });
+    expect(mocks.page).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), tab: "active", page: 1, pageSize: 10, filters: { channel: "all", stage: "all" } });
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(10));
     expect(screen.getByRole("heading", { name: "Latest 10 active vehicles" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
@@ -264,7 +265,7 @@ describe("supervisor active-tab loading", () => {
     expect(letters).toHaveValue("M");
     expect(mocks.page).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    await waitFor(() => expect(mocks.page).toHaveBeenLastCalledWith({ tab: "all", page: 1, pageSize: 20,
+    await waitFor(() => expect(mocks.page).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal), tab: "all", page: 1, pageSize: 20,
       filters: { channel: "all", stage: "all", plateDigits: "1234", plateLetters: "M" } }));
     const matched = await screen.findByRole("article", { name: "ENT-MATCH · M 1234" });
     expect(within(matched).getByRole("button", { name: "Update stage" })).toBeTruthy();
@@ -292,7 +293,7 @@ describe("supervisor active-tab loading", () => {
     fireEvent.change(input, { target: { value: "1234" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     await screen.findByRole("article", { name: /ENT-SEARCH-1234-1/ });
-    expect(mocks.page).toHaveBeenLastCalledWith({
+    expect(mocks.page).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal),
       tab: "all", page: 1, pageSize: 20, filters: { channel: "all", stage: "all", plateDigits: "1234", plateLetters: "" },
     });
     expect(screen.queryByRole("combobox", { name: "Custody" })).toBeNull();
@@ -342,7 +343,7 @@ describe("supervisor active-tab loading", () => {
     expect(mocks.page.mock.calls.filter(([request]) => request.tab === "overdue" && request.page === 1)).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByRole("article", { name: /ENT-OVERDUE-2/ });
-    expect(mocks.page).toHaveBeenCalledWith({ tab: "overdue", page: 2, pageSize: 20, filters: {} });
+    expect(mocks.page).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), tab: "overdue", page: 2, pageSize: 20, filters: {} });
 
     fireEvent.click(screen.getByRole("button", { name: "Back to previous list" }));
     await screen.findByRole("article", { name: /ENT-PLATE-2/ });
@@ -400,7 +401,7 @@ describe("supervisor active-tab loading", () => {
     expect(number).toHaveValue("02988");
     expect(letters).toHaveValue("M");
     fireEvent.click(screen.getByRole("button", { name: "بحث" }));
-    await waitFor(() => expect(mocks.page).toHaveBeenLastCalledWith({
+    await waitFor(() => expect(mocks.page).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal),
       tab: "all", page: 1, pageSize: 20, filters: { channel: "all", stage: "all", plateDigits: "02988", plateLetters: "M" },
     }));
   });
@@ -427,7 +428,7 @@ describe("supervisor active-tab loading", () => {
     expect(mocks.page.mock.calls.some(([request]) => request.filters.supervisorSearch)).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Search records" }));
     await screen.findByRole("article", { name: /ENT-GENERAL-1/ });
-    expect(mocks.page).toHaveBeenLastCalledWith({
+    expect(mocks.page).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal),
       tab: "all", page: 1, pageSize: 20, filters: { channel: "all", stage: "all", supervisorSearch: "Toyota Camry" },
     });
     expect(screen.getByRole("heading", { name: "Results for Toyota Camry" })).toBeTruthy();

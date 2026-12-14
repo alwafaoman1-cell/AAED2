@@ -18,7 +18,7 @@ import "@/lib/i18n/vehicleVisitWorkspace";
 import "@/lib/i18n/vehicleCenterMobile";
 import { getEntryRearThumbnailUrls } from "@/lib/vehicleRearThumbnails";
 import { VehicleEntryStartChoices } from "@/components/vehicle-entry/VehicleEntryStartChoices";
-import { useAuth } from "@/contexts/AuthContext";
+import { useAuth, type UserProfile } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { VehicleCenterCard } from "@/components/vehicle-entry/VehicleCenterCard";
@@ -34,6 +34,7 @@ import { isVehicleVisitAwaitingArrival } from "@/lib/vehicleVisitIntake";
 import { vehicleEntryArrivalTime } from "@/lib/vehicleEntryArrival";
 import { listVehicleWorkshopActivityYears, listVehicleWorkshopMonthlyActivity, type VehicleWorkshopActivityMetric } from "@/lib/vehicleWorkshopMonthlyActivity";
 import { workshopDateTime } from "@/lib/workshopDateTime";
+import { formatPlate } from "@/lib/plateUtils";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useVehicleLabelSelection } from "@/hooks/useVehicleLabelSelection";
 import { VehicleEntryLabelActions } from "@/components/vehicle-entry/VehicleEntryLabelActions";
@@ -42,15 +43,32 @@ import "./vehicleWorkshopPrint.css";
 const VehicleVisitQuickActionDialog=lazy(()=>import('./VehicleVisitQuickActionDialog').then(m=>({default:m.VehicleVisitQuickActionDialog})));
 
 export default function VehicleEntryList() {
+  const { profile, user } = useAuth();
+  const { t } = useTranslation();
+  if (!profile?.tenant_id || !user || profile.user_id !== user.id) {
+    return <p role="status">{t("vehicleEntry.loading")}</p>;
+  }
+  // Reset dialogs and local selection as well as query data on account changes.
+  return <VehicleCenterRecords key={JSON.stringify([profile.tenant_id, user.id, profile.role])} profile={profile} />;
+}
+
+function VehicleCenterRecords({ profile }: { profile: UserProfile }) {
   const { t, i18n } = useTranslation();
   const workflowRequirements = useWorkflowRequirements();
   const navigate = useNavigate();
-  const { profile } = useAuth();
   const isMobile = useIsMobile();
   const [params, setParams] = useSearchParams();
   const activeTab: VehicleCenterTab = VEHICLE_CENTER_TABS.includes(params.get("location") as VehicleCenterTab)
     ? params.get("location") as VehicleCenterTab : "in_workshop";
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const trimmedSearch = search.trim();
+  const searchPending = trimmedSearch !== debouncedSearch;
+  useEffect(() => {
+    if (!searchPending) return;
+    const timer = window.setTimeout(() => setDebouncedSearch(trimmedSearch), 400);
+    return () => window.clearTimeout(timer);
+  }, [trimmedSearch, searchPending]);
   const [status, setStatus] = useState("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -81,20 +99,32 @@ export default function VehicleEntryList() {
   const effectiveFrom = monthFrom > from ? monthFrom : from;
   const effectiveTo = monthTo && (!to || monthTo < to) ? monthTo : to;
   const filters: VehicleCenterFilters = useMemo(() => ({
-    search: search.trim(), status, from: effectiveFrom, to: effectiveTo, technician,
+    search: debouncedSearch, status, from: effectiveFrom, to: effectiveTo, technician,
     location: location as VehicleCenterFilters["location"],
     minDays: Math.max(0, Math.floor(Number(minDays) || 0)), stage: activeTab === "in_workshop" ? stageFilter : "all",
-  }), [search, status, effectiveFrom, effectiveTo, technician, location, minDays, stageFilter, activeTab]);
-  const scopeKey = JSON.stringify([profile?.tenant_id, activeTab, filters, pageSize]);
+  }), [debouncedSearch, status, effectiveFrom, effectiveTo, technician, location, minDays, stageFilter, activeTab]);
+  const scopeKey = JSON.stringify([profile.tenant_id, activeTab, filters, pageSize]);
   const page = pageState.key === scopeKey ? pageState.page : 1;
   const setPage = (value: number) => setPageState({ key: scopeKey, page: value });
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ["vehicle_visit", "center", profile?.tenant_id, activeTab, filters, page, pageSize],
-    queryFn: () => listVehicleVisitCenterPage({ tab: activeTab, filters, page, pageSize }),
-    enabled: Boolean(profile?.tenant_id),
-    staleTime: 15_000, refetchOnWindowFocus: (query) => !isQueryDatabaseTimeout(query.state.error),
+  const { data: lastPage, dataUpdatedAt, isPending, isFetching, error, refetch } = useQuery({
+    queryKey: ["vehicle_visit", "center", profile.tenant_id, profile.user_id, profile.role, activeTab, filters, page, pageSize],
+    queryFn: ({ signal }) => listVehicleVisitCenterPage({ tab: activeTab, filters, page, pageSize, signal }),
+    enabled: !searchPending,
+    staleTime: 15_000, refetchOnWindowFocus: false,
     refetchInterval: (query) => isQueryDatabaseTimeout(query.state.error) ? 5 * 60_000 : 60_000,
   });
+  // React Query retains the last successful page for this exact key after a failed
+  // refresh. Never feed those rows to actions, counts, selection or exports.
+  const isLoading = searchPending || isPending;
+  const data = !isLoading && !error ? lastPage : undefined;
+  const timedOut = isQueryDatabaseTimeout(error);
+  // A later timeout must not revive cached data after a permissions or scope failure.
+  const [verifiedPage, setVerifiedPage] = useState<typeof lastPage>();
+  useEffect(() => {
+    if (!timedOut && !isLoading) setVerifiedPage(data);
+  }, [data, timedOut, isLoading]);
+  const snapshot = !isLoading && timedOut && verifiedPage === lastPage && lastPage?.items.length ? lastPage.items : undefined;
+  const lastUpdate = snapshot ? workshopDateTime(dataUpdatedAt) : undefined;
   useEffect(() => {
     if (pageState.key !== scopeKey) {
       setPageState({ key: scopeKey, page: 1 });
@@ -102,33 +132,35 @@ export default function VehicleEntryList() {
       setPageState({ key: scopeKey, page: Math.max(1, Math.ceil(data.total / pageSize)) });
     }
   }, [data, page, pageSize, scopeKey, pageState.key]);
-  const activityTenant = profile?.tenant_id;
-  const activityReader = profile?.user_id;
-  const showActivity = isWorkshop && Boolean(activityTenant && activityReader) && profile?.role !== "accountant";
+  const activityTenant = profile.tenant_id;
+  const activityReader = profile.user_id;
+  const showActivity = isWorkshop && profile.role !== "accountant";
+  // The two independent chart requests can wait for the primary list.
+  const loadActivity = showActivity && Boolean(data);
   const activityYears = useQuery({
-    queryKey: ["vehicle_visit", "workshop_activity_years", activityTenant, activityReader],
-    queryFn: ({ signal }) => listVehicleWorkshopActivityYears({ tenantId: activityTenant!, signal }),
-    enabled: showActivity,
+    queryKey: ["vehicle_visit", "workshop_activity_years", activityTenant, activityReader, profile.role],
+    queryFn: ({ signal }) => listVehicleWorkshopActivityYears({ tenantId: activityTenant, signal }),
+    enabled: loadActivity,
     staleTime: 5 * 60_000,
   });
   const activity = useQuery({
-    queryKey: ["vehicle_visit", "workshop_activity", activityTenant, activityReader, year, metric],
-    queryFn: ({ signal }) => listVehicleWorkshopMonthlyActivity({ tenantId: activityTenant!, year, metric, signal }),
-    enabled: showActivity,
+    queryKey: ["vehicle_visit", "workshop_activity", activityTenant, activityReader, year, metric, profile.role],
+    queryFn: ({ signal }) => listVehicleWorkshopMonthlyActivity({ tenantId: activityTenant, year, metric, signal }),
+    enabled: loadActivity,
     staleTime: 60_000,
   });
   const rows = useMemo(() => (data?.items || []).map((visit) => ({
     ...visit.entry, _visitStage: visit.operationalStage, _reviewReason: visit.reviewReason, _hasFinalHandover: visit.hasFinalHandover,
     _canRegisterEntry: ["with_customer", "awaiting_arrival"].includes(activeTab) && (visit.hasSignedTemporaryRelease || isVehicleVisitAwaitingArrival(visit.entry)) && !visit.reviewReason,
   })), [data, activeTab]);
-  const labels = useVehicleLabelSelection({ tenant: profile?.tenant_id, tab: activeTab, filters, token: data?.scopeToken, total: data?.total || 0, rows, onStale: () => { void refetch(); } });
+  const labels = useVehicleLabelSelection({ tenant: profile.tenant_id, tab: activeTab, filters, token: data?.scopeToken, total: data?.total || 0, rows, onStale: () => { void refetch(); } });
   const technicians = data?.technicians || [];
   const stageCounts = data?.stages;
   const photoEntryIds = rows.filter((row) => !row._claimOnly).map((row) => row.id);
   const rearPhotos = useQuery({
-    queryKey: ["vehicle_media", "entry_rear_thumbnails", profile?.tenant_id || "", photoEntryIds.join("|")],
-    queryFn: () => getEntryRearThumbnailUrls(profile!.tenant_id, photoEntryIds),
-    enabled: !!profile?.tenant_id && photoEntryIds.length > 0,
+    queryKey: ["vehicle_media", "entry_rear_thumbnails", profile.tenant_id, profile.user_id, profile.role, photoEntryIds.join("|")],
+    queryFn: () => getEntryRearThumbnailUrls(profile.tenant_id, photoEntryIds),
+    enabled: photoEntryIds.length > 0,
     staleTime: 2 * 60 * 1000,
   });
   const rearPhotoByEntry = rearPhotos.data || {};
@@ -149,7 +181,7 @@ export default function VehicleEntryList() {
   });
   const hasFilters = advancedFilterCount > 0 || Boolean(search.trim() || stageChip || monthChip);
   function clearFilters() {
-    setSearch(""); setStatus("all"); setFrom(""); setTo(""); setTechnician("all"); setLocation("all"); setMinDays(""); setStageFilter("all"); setMonth(null);
+    setSearch(""); setDebouncedSearch(""); setStatus("all"); setFrom(""); setTo(""); setTechnician("all"); setLocation("all"); setMinDays(""); setStageFilter("all"); setMonth(null);
   }
 
   function chooseTab(value: string) {
@@ -176,6 +208,7 @@ export default function VehicleEntryList() {
   }
 
   async function exportExcel() {
+    if (!data || exporting) return;
     setExporting(true);
     try {
       const exportMatches = (await listAllMatchingVehicleCenter({ tab: activeTab, filters, expectedScopeToken: data?.scopeToken })).map((visit) => ({
@@ -253,7 +286,7 @@ export default function VehicleEntryList() {
         </div>
         <div className="flex flex-wrap items-center gap-2" data-workshop-print-control>
           <Button onClick={() => { setEntryChannel(null); setEntryPurpose(null); setChoosePurposeOpen(true); }} className="min-h-11 flex-1 gap-2 sm:flex-none"><Plus size={16} aria-hidden="true" /> {t("vehicleIntakeWizard.preliminary.register")}</Button>
-          <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 shrink-0 gap-2" aria-label={t("vehicleCenterRefresh.outputActions")}>
+          <DropdownMenu key={data ? "ready" : "waiting"}><DropdownMenuTrigger asChild><Button disabled={!data} variant="outline" className="min-h-11 shrink-0 gap-2" aria-label={t("vehicleCenterRefresh.outputActions")}>
             {exporting ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Printer size={16} aria-hidden="true" />}<span className="text-xs sm:text-sm">{t("vehicleCenterRefresh.outputActions")}</span>
           </Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="print:hidden">
             <DropdownMenuItem className="min-h-11" onSelect={() => window.print()}><Printer size={16} className="me-2" />{t("vehicleEntry.printLoaded")}</DropdownMenuItem>
@@ -291,7 +324,9 @@ export default function VehicleEntryList() {
           <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-center">
             <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-              <Input aria-label={t("vehicleVisit.search")} value={search} onChange={e => setSearch(e.target.value)} placeholder={t(isMobile ? "vehicleCenterMobile.search" : "vehicleVisit.search")} className="min-h-11 min-w-0 pe-9 text-sm" />
+              <Input aria-label={t("vehicleVisit.search")} value={search} onChange={e => setSearch(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) setDebouncedSearch(trimmedSearch); }}
+                placeholder={t(isMobile ? "vehicleCenterMobile.search" : "vehicleVisit.search")} className="min-h-11 min-w-0 pe-9 text-sm" />
             </div>
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 sm:justify-start">
               <CollapsibleTrigger asChild><Button variant="outline" className="min-h-11 gap-2 text-xs sm:text-sm"><Filter size={16} aria-hidden="true" />{t("vehicleCenterRefresh.advancedFilters")}
@@ -343,24 +378,43 @@ export default function VehicleEntryList() {
         <p className="mt-1">{t("vehicleCenterUpgrade:reviewHint")}</p>
       </details>
 
-      <Collapsible data-workshop-print-control open={labelToolsOpen || labels.count > 0}>
-        <CollapsibleContent className="[&_button]:min-h-11"><VehicleEntryLabelActions selection={labels} total={data?.total || 0} ready={Boolean(data && !error && !isLoading)} /></CollapsibleContent>
-      </Collapsible>
+      {data && <Collapsible data-workshop-print-control open={labelToolsOpen || labels.count > 0}>
+        <CollapsibleContent className="[&_button]:min-h-11"><VehicleEntryLabelActions selection={labels} total={data.total} ready /></CollapsibleContent>
+      </Collapsible>}
       {(isMobile || view === "kanban") && rows.length > 0 && <label className="flex min-h-11 items-center gap-2 text-sm print:hidden"><Checkbox checked={labels.pageChecked} disabled={labels.printing} onCheckedChange={(value) => labels.togglePage(value === true)} />{t("vehicleEntryLabels:page")}</label>}
 
       <Card className="min-w-0 overflow-hidden" role="tabpanel" id="vehicle-entry-panel" aria-labelledby={CENTER_LOCATION_TABS.includes(activeTab) ? `vehicle-entry-tab-${activeTab}` : "vehicle-entry-secondary-label"} tabIndex={0}>
         {isLoading ? <div className="min-h-96 space-y-3 p-4 text-muted-foreground" aria-busy="true"><p role="status" className="text-center text-sm"><Loader2 className="me-2 inline h-4 w-4 animate-spin" />{t("vehicleEntry.loading")}</p><div aria-hidden="true" className="space-y-3">{Array.from({length:6},(_,index)=><div key={index} className="h-12 animate-pulse rounded-lg bg-muted motion-reduce:animate-none"/>)}</div></div>
-          : error ? <div role="alert" className="space-y-3 p-8 text-center text-destructive">
-            <p>{t(isQueryDatabaseTimeout(error) ? "vehicleCenterUpgrade:timedOut" : "vehicleCenterUpgrade:unavailable")}</p>
-            <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>{t("vehicleCenterUpgrade:retryLoad")}</Button>
-          </div>
+          : error ? <>
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 bg-muted/40 p-4 text-sm">
+              <p className="min-w-0 flex-1 basis-64">{lastUpdate
+                ? t("vehicleCenterUpgrade:readOnlySnapshot", lastUpdate)
+                : t(timedOut ? "vehicleCenterUpgrade:timedOut" : "vehicleCenterUpgrade:unavailable")}</p>
+              <Button variant="outline" className="min-h-11 print:hidden" disabled={isFetching} onClick={() => void refetch({ cancelRefetch: false })}>
+                {isFetching && <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true" />}
+                {t("vehicleCenterUpgrade:retryLoad")}
+              </Button>
+            </div>
+            {snapshot && <ul className="divide-y text-sm print:hidden">
+              {snapshot.map(({ entry, operationalStage }) => {
+                const vehicle = entry.vehicle || entry.vehicle_snapshot;
+                return <li key={entry.id} className="grid grid-cols-2 items-center gap-2 break-words p-4 sm:grid-cols-5">
+                  <bdi className="font-mono">{entry.entry_number || entry.claim?.claim_number || t("vehicleVisit.claimOnlyCard")}</bdi>
+                  <bdi className="font-semibold">{formatPlate(vehicle)}</bdi>
+                  <bdi>{[vehicle?.brand || vehicle?.make, vehicle?.model, vehicle?.year].filter(Boolean).join(" ") || "—"}</bdi>
+                  <bdi>{(entry.customer || entry.customer_snapshot)?.name || "—"}</bdi>
+                  <span>{stageLabel(operationalStage)}</span>
+                </li>;
+              })}
+            </ul>}
+          </>
           : renderRows(rows)}
-        {!error && !isLoading && data && <div data-workshop-print-control>
+        {data && <div data-workshop-print-control>
           <TablePaginationControls page={page} pageSize={pageSize} totalItems={data.total} onPageChange={setPage} onPageSizeChange={setPageSize} />
         </div>}
       </Card>
 
-      {!error && !isLoading && data && <p className="text-sm text-muted-foreground">{t("vehicleVisit.centerCounts", { entries: data.entryCount, claims: data.claimOnlyCount })}</p>}
+      {data && <p className="text-sm text-muted-foreground">{t("vehicleVisit.centerCounts", { entries: data.entryCount, claims: data.claimOnlyCount })}</p>}
 
       <div data-workshop-print-control className="flex items-center gap-2 text-xs text-muted-foreground">
         <CarFront size={14} />

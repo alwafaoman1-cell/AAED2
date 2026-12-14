@@ -3,12 +3,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import i18n from "@/i18n";
 import VehicleEntryDetail from "@/pages/vehicle-entry/VehicleEntryDetail";
 import { VehicleVisitCondition, VehicleVisitSavedSignatures } from "@/components/vehicle-entry/VehicleVisitDetailSections";
 
 const mock = vi.hoisted(() => ({ entry: {} as any, role: "manager", read: vi.fn(), printSource: vi.fn(), build: vi.fn(), download: vi.fn(), preview: vi.fn(), print: vi.fn(), settings: vi.fn(), context: vi.fn(), review: vi.fn() }));
-vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "actor" }, profile: { tenant_id: "tenant" }, hasRole: (...roles: string[]) => roles.includes(mock.role) }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "actor" }, profile: { tenant_id: "tenant", role: mock.role }, hasRole: (...roles: string[]) => roles.includes(mock.role) }) }));
 vi.mock("@/lib/vehicleEntryService", async original => ({ ...await original<typeof import("@/lib/vehicleEntryService")>(), getVehicleEntry: mock.read, buildVehicleEntryHtml: mock.build }));
 vi.mock("@/lib/vehicleVisitLifecycle", () => ({ getVehicleVisitDetail: async () => ({ entry: mock.entry, stage: "arrived" }) }));
 vi.mock("@/lib/vehicleReviewVisit", async original => ({ ...await original<typeof import("@/lib/vehicleReviewVisit")>(), getReviewVisitContext: mock.review }));
@@ -41,9 +42,37 @@ async function selectTab(name: string) { fireEvent.mouseDown(screen.getByRole("t
 async function openDocuments() { fireEvent.keyDown(screen.getByRole("button", { name: "Documents" }), { key: "Enter" }); await screen.findByRole("menu"); }
 
 describe("real visit workspace integration", () => {
+  it("copies only the plate and letters from the visit header, preserving leading zeros", async () => {
+    mock.entry.vehicle_snapshot = { plate_number: "00123", plate_letters: "RR" };
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    openPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Copy plate number and letters" }));
+    expect(writeText.mock.calls).toEqual([["00123/RR"]]);
+    expect(screen.getByRole("heading", { name: "00123 / RR" })).toBeTruthy();
+  });
+
+  it("reports a denied clipboard write without claiming success", async () => {
+    const success = vi.spyOn(toast, "success");
+    const failure = vi.spyOn(toast, "error");
+    try {
+      const writeText = vi.fn().mockRejectedValue(new Error("Denied"));
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      openPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Copy plate number and letters" }));
+      await waitFor(() => expect(failure).toHaveBeenCalledWith("Could not copy. Select the number and copy it manually."));
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      success.mockRestore();
+      failure.mockRestore();
+    }
+  });
+
   it("keeps a claim-only visit explicit, with one WhatsApp entry and canonical document/workflow controls", async () => {
     openPage(); await screen.findByRole("heading", { name: "12345 / A" });
     expect(await screen.findByText("No confirmed work order for this visit")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Repair estimate" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Download estimate" })).toBeEnabled();
     expect(screen.getAllByRole("button", { name: "Customer WhatsApp center" })).toHaveLength(1);
     expect(screen.getByText("Canonical workflow workspace")).toBeInTheDocument();
     expect(screen.getAllByRole("tab")).toHaveLength(6);
@@ -80,6 +109,8 @@ describe("real visit workspace integration", () => {
   });
   it("does not expose messaging to an unauthorized role", async () => {
     mock.role = "technician"; openPage(); await screen.findByRole("heading", { name: "12345 / A" }); expect(screen.queryByRole("button", { name: "Customer WhatsApp center" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Repair estimate" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download estimate" })).toBeNull();
   });
   it.each(["ar", "en"])("preserves zero odometer and distinguishes missing fuel and review damage in %s", async language => {
     await i18n.changeLanguage(language);

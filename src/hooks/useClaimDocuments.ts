@@ -15,7 +15,7 @@ export interface ClaimGeneratedDoc {
   created_at: string;
 }
 
-export function useClaimDocuments(claimId?: string) {
+export function useClaimDocuments(claimId?: string, currentEstimate?: string | null) {
   return useQuery<ClaimMediaRecord[], Error, ClaimGeneratedDoc[]>({
     // The claim detail also reads these rows. Share its in-flight request and cache.
     queryKey: queryKeys.claimMedia.list(claimId),
@@ -42,6 +42,7 @@ export function useClaimDocuments(claimId?: string) {
         .sort((left, right) => Date.parse(right.created_at || "") - Date.parse(left.created_at || ""))
         .filter((document) => {
           if (document.category !== "claim_estimate") return true;
+          if (currentEstimate !== undefined && document.file_path !== currentEstimate) return false;
           if (estimateSeen) return false;
           estimateSeen = true;
           return true;

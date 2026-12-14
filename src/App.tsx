@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
-import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useParams } from "react-router-dom";
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 import { Loader2 } from "lucide-react";
 import { Toaster as Sonner } from "@/components/ui/sonner";
@@ -262,22 +262,25 @@ const App = () => (
           <KeyboardShortcuts />
           <Suspense fallback={<RouteFallback />}>
           <Routes>
-            <Route path="/auth" element={<AuthPage />} />
-            <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/install" element={<InstallAppPage />} />
-            <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
-            <Route path="/privacy" element={<Navigate to="/privacy-policy" replace />} />
-            <Route path="/track/:id" element={<LegacyPortalRedirect param="id" />} />
-            <Route path="/invoice/view/:token" element={<InvoicePublicView />} />
-            <Route path="/customer/vehicle/:token" element={<UnifiedVehicleCustomerPortal />} />
-            <Route path="/p/:token" element={<CustomerPortal />} />
-            <Route path="/v/:plate" element={<LegacyPortalRedirect param="plate" />} />
-            <Route path="/c/approve/:token" element={<SupplementApprovalPage />} />
-            <Route path="/sign/:token" element={<WorkOrderSignPage />} />
-            <Route path="/vehicle-entry/sign/:token" element={<VehicleEntrySignPage />} />
-            <Route path="/vehicle-entry/inspection-release/sign/:token" element={<VehicleInspectionReleaseSignPage />} />
-            <Route path="/pdf/:documentType/:id" element={<ProtectedRoute><PdfV2PreviewPage /></ProtectedRoute>} />
-            <Route path="/pdf-preview/:documentType/:id" element={<ProtectedRoute><PdfV2PreviewPage /></ProtectedRoute>} />
+            {/* Standalone pages have no workshop toolbar to reserve the status bar inset. */}
+            <Route element={<div className="standalone-safe-area"><Outlet /></div>}>
+              <Route path="/auth" element={<AuthPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+              <Route path="/privacy" element={<Navigate to="/privacy-policy" replace />} />
+              <Route path="/track/:id" element={<LegacyPortalRedirect param="id" />} />
+              <Route path="/invoice/view/:token" element={<InvoicePublicView />} />
+              <Route path="/customer/vehicle/:token" element={<UnifiedVehicleCustomerPortal />} />
+              <Route path="/p/:token" element={<CustomerPortal />} />
+              <Route path="/v/:plate" element={<LegacyPortalRedirect param="plate" />} />
+              <Route path="/c/approve/:token" element={<SupplementApprovalPage />} />
+              <Route path="/sign/:token" element={<WorkOrderSignPage />} />
+              <Route path="/vehicle-entry/sign/:token" element={<VehicleEntrySignPage />} />
+              <Route path="/vehicle-entry/inspection-release/sign/:token" element={<VehicleInspectionReleaseSignPage />} />
+              <Route path="/pdf/:documentType/:id" element={<ProtectedRoute><PdfV2PreviewPage /></ProtectedRoute>} />
+              <Route path="/pdf-preview/:documentType/:id" element={<ProtectedRoute><PdfV2PreviewPage /></ProtectedRoute>} />
+            </Route>
             <Route path="/technician" element={<ProtectedRoute roles={["admin","manager","technician"]}><TechnicianApp /></ProtectedRoute>} />
             <Route path="/technician/scan" element={<ProtectedRoute roles={["admin","manager","technician"]}><TechQrScanPage /></ProtectedRoute>} />
             <Route path="/tech" element={<Navigate to="/technician" replace />} />

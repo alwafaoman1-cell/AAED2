@@ -410,7 +410,7 @@ export default function PdfV2PreviewPage() {
 
   return (
     <div className="min-h-screen bg-muted/40 flex flex-col">
-      <div className="pdf-v2-toolbar sticky top-0 z-10 flex items-center gap-2 border-b bg-background/95 p-3">
+      <div className="pdf-v2-toolbar sticky top-[var(--app-safe-area-top)] z-10 flex items-center gap-2 border-b bg-background/95 p-3">
         <Button variant="outline" onClick={() => navigate(-1)} className="gap-2"><ArrowLeft size={16} /> Back</Button>
         <div className="flex-1 font-semibold">{meta.title}</div>
         <Button variant="outline" onClick={() => void printPreview()} disabled={previewBusy || !html} className="gap-2"><Printer size={16} /> Print</Button>

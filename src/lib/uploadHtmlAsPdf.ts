@@ -5,7 +5,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { generatePdfFromHtml } from "./htmlToPdf";
 import { isUuid } from "@/lib/uuid";
-import { getClaimEstimateNumberState, hashClaimEstimateContent, recordClaimEstimateDocument } from "@/lib/claimEstimateLifecycle";
 
 export type ClaimDocCategory =
   | "claim_estimate"   // تقدير المطالبة
@@ -20,6 +19,8 @@ export interface SaveClaimDocOpts {
   category: ClaimDocCategory;
   fileBaseName: string;          // مثلاً: "TaxInvoice-INS-INV-00001"
   htmlContent: string;
+  /** The exact bytes printed or downloaded from the current preview. */
+  exportedPdf?: Blob;
   meta?: Record<string, any>;    // إضافات تُحفظ في details
 }
 
@@ -72,31 +73,24 @@ export async function saveClaimDocument(opts: SaveClaimDocOpts): Promise<{
   path: string;
 } | null> {
   try {
+    if (!isUuid(opts.claimId)) return null;
+    if (opts.category === "claim_estimate") {
+      const { saveRepairEstimatePdf } = await import("@/lib/repairEstimate");
+      return await saveRepairEstimatePdf({
+        claimId: opts.claimId, number: opts.meta?.estimate_number, html: opts.htmlContent,
+        blob: opts.exportedPdf, expectedUpdatedAt: opts.meta?.expected_updated_at,
+      });
+    }
     const { data: tenantId } = await supabase.rpc("get_user_tenant_id");
     if (!tenantId) return null;
-    if (!isUuid(opts.claimId)) return null;
-
-    const isCanonicalEstimate = opts.category === "claim_estimate";
-    const estimateNumber = isCanonicalEstimate ? await getClaimEstimateNumberState(opts.claimId) : null;
-    if (estimateNumber && (!estimateNumber.number || estimateNumber.historical_conflict
-      || estimateNumber.number !== opts.meta?.estimate_number)) {
-      throw new Error("CLAIM_ESTIMATE_NUMBER_INVALID_OR_CONFLICT");
-    }
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const safeName = opts.fileBaseName.replace(/[^A-Za-z0-9._-]/g, "_");
-    // Keep each estimate revision as its own immutable file. The claim's
-    // storage pointer and document picker identify the current revision.
-    const contentHash = isCanonicalEstimate ? await hashClaimEstimateContent(opts.htmlContent) : null;
-    const path = isCanonicalEstimate
-      ? `${tenantId}/${opts.claimId}/${opts.category}/estimate-${contentHash}.pdf`
-      : `${tenantId}/${opts.claimId}/${opts.category}/${stamp}-${safeName}.pdf`;
+    const path = `${tenantId}/${opts.claimId}/${opts.category}/${stamp}-${safeName}.pdf`;
 
     async function uploadImmutable(path: string, body: Blob, contentType: string) {
       const bucket = supabase.storage.from("insurance-docs");
       const { error } = await bucket.upload(path, body, { upsert: false, contentType });
-      // A retry of the same revision can reuse its file. Read-back is
-      // mandatory before an existing object is treated as a success.
-      if (error && !(isCanonicalEstimate && String((error as { statusCode?: string }).statusCode) === "409")) throw error;
+      if (error) throw error;
       const { data, error: readError } = await bucket.createSignedUrl(path, 60 * 60 * 24 * 7);
       if (readError || !data?.signedUrl) throw readError || new Error("CLAIM_DOCUMENT_READBACK_FAILED");
       return data.signedUrl;
@@ -105,7 +99,7 @@ export async function saveClaimDocument(opts: SaveClaimDocOpts): Promise<{
     // توليد PDF حقيقي من HTML (بدون تنزيل تلقائي)
     let blob: Blob;
     try {
-      blob = await generatePdfFromHtml({
+      blob = opts.exportedPdf ?? await generatePdfFromHtml({
         htmlContent: opts.htmlContent,
         fileName: safeName,
         download: false,
@@ -118,14 +112,6 @@ export async function saveClaimDocument(opts: SaveClaimDocOpts): Promise<{
       const fallbackPath = path.replace(/\.pdf$/i, ".html");
       const url = await uploadImmutable(fallbackPath, htmlBlob, "text/html");
       const { data: userRes } = await supabase.auth.getUser();
-      if (isCanonicalEstimate) {
-        await recordClaimEstimateDocument({
-          claimId: opts.claimId,
-          htmlContent: opts.htmlContent,
-          storagePath: fallbackPath,
-          estimateNumber: String(opts.meta?.estimate_number || "") || null,
-        });
-      }
       await supabase.from("claim_audit_logs").insert({
         tenant_id: tenantId as string,
         claim_id: opts.claimId,
@@ -157,14 +143,6 @@ export async function saveClaimDocument(opts: SaveClaimDocOpts): Promise<{
 
     // سجل تدقيق
     const { data: userRes } = await supabase.auth.getUser();
-    if (isCanonicalEstimate) {
-      await recordClaimEstimateDocument({
-        claimId: opts.claimId,
-        htmlContent: opts.htmlContent,
-        storagePath: path,
-        estimateNumber: String(opts.meta?.estimate_number || "") || null,
-      });
-    }
     await supabase.from("claim_audit_logs").insert({
       tenant_id: tenantId as string,
       claim_id: opts.claimId,

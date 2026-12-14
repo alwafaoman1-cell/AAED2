@@ -54,10 +54,10 @@ describe("realtime visibility reconciliation", () => {
     render(<QueryClientProvider client={client}><MountedSync /></QueryClientProvider>);
   });
 
-  function lastBatchMatches(key: string) {
+  function lastBatchMatches(key: string, ...parts: string[]) {
     const filters = invalidate.mock.calls[invalidate.mock.calls.length - 1]?.[0] as InvalidateQueryFilters;
     expect(filters.refetchType).toBe("active");
-    return filters.predicate!({ queryKey: [key] } as unknown as Parameters<NonNullable<InvalidateQueryFilters["predicate"]>>[0]);
+    return filters.predicate!({ queryKey: [key, ...parts] } as unknown as Parameters<NonNullable<InvalidateQueryFilters["predicate"]>>[0]);
   }
 
   afterEach(() => {
@@ -77,6 +77,17 @@ describe("realtime visibility reconciliation", () => {
     expect(invalidate).not.toHaveBeenCalled();
     act(() => { vi.advanceTimersByTime(1); });
     expect(lastBatchMatches("vehicles")).toBe(true);
+  });
+
+  it("refreshes the idle alert but not the whole register when stock is reserved", () => {
+    cleanup();
+    realtime.callbacks.clear();
+    realtime.pathname = "/vehicle-entry";
+    render(<QueryClientProvider client={client}><MountedSync /></QueryClientProvider>);
+    act(() => { realtime.callbacks.get("job_order_parts")?.({}); vi.advanceTimersByTime(1_500); });
+    expect(lastBatchMatches("vehicle_visit", "center", "approval_idle")).toBe(true);
+    expect(lastBatchMatches("vehicle_visit", "center", "tenant-1")).toBe(false);
+    expect(lastBatchMatches("vehicle_visit", "workshop_activity")).toBe(false);
   });
 
   it("defers query refresh until unsaved work is clean", () => {

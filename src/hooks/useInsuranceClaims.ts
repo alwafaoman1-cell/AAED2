@@ -221,7 +221,7 @@ export function useInsuranceClaims(enabled = true) {
         .select(`
           *,
           customer:customers(name, phone, customer_code),
-          vehicle:vehicles(brand, model, plate_number, plate_letters, plate_country, year, vin_number, vehicle_cover_image_url, vehicle_thumbnail_url),
+          vehicle:vehicles(brand, model, plate_number, plate_letters, plate_country, year, vin_number, vin, color, vehicle_cover_image_url, vehicle_thumbnail_url),
           job_order:job_orders!insurance_claims_job_order_id_fkey(order_number, status)
         `)
         .is("deleted_at", null)
@@ -266,7 +266,7 @@ export function useClaim(id: string | undefined) {
         .select(`
           *,
           customer:customers(name, phone, customer_code),
-          vehicle:vehicles(brand, model, plate_number, plate_letters, plate_country, year, vin_number, vehicle_cover_image_url, vehicle_thumbnail_url),
+          vehicle:vehicles(brand, model, plate_number, plate_letters, plate_country, year, vin_number, vin, color, vehicle_cover_image_url, vehicle_thumbnail_url),
           job_order:job_orders!insurance_claims_job_order_id_fkey(order_number, status)
         `)
         .eq("id", id!)

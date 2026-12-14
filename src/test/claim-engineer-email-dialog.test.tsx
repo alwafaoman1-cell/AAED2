@@ -150,7 +150,26 @@ describe("engineer packet review and send", () => {
     show(); await screen.findByText(/The saved engineer has no valid email/);
     expect(sendButton()).toBeDisabled();
     expect(screen.queryByLabelText("Saved engineer email")).toBeNull();
-    expect(screen.getByRole("link", { name: "Open claim" })).toHaveAttribute("href", "/insurance/claim");
+    expect(screen.getByRole("link", { name: "Open claim" })).toHaveAttribute("href", "/insurance/claims/claim?review=insurance");
+  });
+  it.each([
+    ["ar", "claim_email_engineer_mismatch", "كتابة اسم الشركة وحدها لا تكفي", "مراجعة الشركة والمهندس"],
+    ["en", "claim_email_engineer_mismatch", "A typed company name alone is insufficient", "Review insurer and engineer"],
+    ["ar", "claim_email_engineer_unavailable", "ضمن موظفي الشركة النشطين", "مراجعة الشركة والمهندس"],
+    ["en", "claim_email_engineer_unavailable", "as an active contact", "Review insurer and engineer"],
+  ])("guides %s users to the contact fields on %s without sending or reloading", async (lang, error, message, action) => {
+    await i18n.changeLanguage(lang);
+    api.prepare.mockResolvedValue({ ok: false, error });
+    const close = vi.fn(), review = vi.fn();
+    const props = { claimId: "claim", onOpenChange: close, onReviewInsurance: review };
+    const view = render(<ClaimEngineerEmailDialog {...props} open />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByRole("link", { name: /فتح المطالبة|Open claim/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    expect(close).toHaveBeenCalledWith(false);
+    view.rerender(<ClaimEngineerEmailDialog {...props} open={false} />);
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    expect(api.send).not.toHaveBeenCalled();
   });
   it("requires an explicit visit choice and freshly prepares that visit", async () => {
     api.prepare.mockResolvedValueOnce({ ok: false, error: "claim_email_visit_required", entries: [

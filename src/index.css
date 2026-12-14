@@ -129,20 +129,22 @@
     font-family: 'Segoe UI', 'SF Pro Display', 'Noto Sans Arabic', system-ui, sans-serif;
   }
 
-  /* Custom scrollbar */
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  ::-webkit-scrollbar-track {
-    background: hsl(var(--background));
-  }
-  ::-webkit-scrollbar-thumb {
-    background: hsl(var(--muted-foreground) / 0.3);
-    border-radius: 3px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: hsl(var(--muted-foreground) / 0.5);
+  /* Touch WebKit needs native overlay scrollbars to keep the visual viewport stable. */
+  @media (hover: hover) and (pointer: fine) {
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: hsl(var(--background));
+    }
+    ::-webkit-scrollbar-thumb {
+      background: hsl(var(--muted-foreground) / 0.3);
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: hsl(var(--muted-foreground) / 0.5);
+    }
   }
 }
 
@@ -171,7 +173,31 @@
     --app-safe-area-top: env(safe-area-inset-top, 0px);
     --app-safe-area-bottom: env(safe-area-inset-bottom, 0px);
   }
-  .app-top-bar {
+  @media screen {
+    html {
+      scroll-padding-block-start: var(--app-safe-area-top);
+    }
+    /* Keep scrolling text out of the status bar in web views that report an inset. */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0 0 auto;
+      height: var(--app-safe-area-top);
+      background: hsl(var(--background));
+      pointer-events: none;
+      z-index: 110;
+    }
+    .standalone-safe-area {
+      padding-block-start: var(--app-safe-area-top);
+      padding-left: env(safe-area-inset-left, 0px);
+      padding-right: env(safe-area-inset-right, 0px);
+    }
+    .standalone-safe-area > .min-h-screen {
+      min-height: calc(100vh - var(--app-safe-area-top));
+      min-height: calc(100dvh - var(--app-safe-area-top));
+    }
+  }
+  .app-top-bar, .pt-safe {
     padding-block-start: calc(var(--app-safe-area-top) + 0.5rem);
   }
   .app-mobile-menu-toggle {
@@ -180,9 +206,6 @@
   .app-sidebar-safe {
     padding-block-start: var(--app-safe-area-top);
     padding-block-end: var(--app-safe-area-bottom);
-  }
-  .pt-safe {
-    padding-top: max(env(safe-area-inset-top), 0.5rem);
   }
   .pb-safe {
     padding-bottom: max(env(safe-area-inset-bottom), 0rem);
@@ -193,7 +216,7 @@
     padding-right: max(var(--supervisor-header-padding), env(safe-area-inset-right, 0px));
   }
   .dialog-safe-viewport {
-    --dialog-top: max(0.5rem, var(--app-safe-area-top));
+    --dialog-top: calc(var(--app-safe-area-top) + 0.5rem);
     --dialog-bottom: max(0.5rem, var(--app-safe-area-bottom));
     inset-block: var(--dialog-top) var(--dialog-bottom);
     left: max(0.5rem, env(safe-area-inset-left, 0px));

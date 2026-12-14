@@ -142,13 +142,20 @@ export async function expandClaimEmailDocuments(input: {
     && (!["tax_invoice", "insurance_invoice"].includes(row.category) || validInvoices.length === 1)
     && (!["work_order", "job_order"].includes(row.category) || orderIds.includes(row.work_order_id))
     && !["vehicle_entry", "signed_intake", "technical_declaration"].includes(row.category)).sort((a, b) => a.id.localeCompare(b.id));
-  const newestEstimate = pdfMedia.filter(row => row.category === "claim_estimate")
+  const newestEstimate = pdfMedia.filter(row => row.category === "claim_estimate"
+    && (!claim.claim_estimate_storage_path || claim.claim_estimate_storage_path === row.storage_path))
     .sort((a, b) => String(b.uploaded_at || b.created_at || "").localeCompare(String(a.uploaded_at || a.created_at || "")))[0];
   for (const row of pdfMedia) {
     if (row.category === "claim_estimate" && row.id !== newestEstimate?.id) continue;
-    if (row.category === "claim_estimate" && (claim.claim_estimate_document_status === "modified_after_send"
-      || (claim.claim_estimate_modified_at && String(claim.claim_estimate_modified_at) > String(row.uploaded_at || row.created_at || ""))
-      || (claim.claim_estimate_storage_path && claim.claim_estimate_storage_path !== row.storage_path))) continue;
+    if (row.category === "claim_estimate") {
+      const generated = Date.parse(claim.claim_estimate_generated_at || "");
+      const changed = Date.parse(claim.claim_estimate_modified_at || "");
+      if (claim.claim_estimate_document_status === "draft"
+        || (claim.claim_estimate_document_status === "modified_after_send" && !(generated >= changed))
+        || (changed > Date.parse(row.uploaded_at || row.created_at || ""))
+        || (row.storage_path.includes("/working-") && (claim.claim_estimate_storage_path !== row.storage_path
+          || !claim.claim_estimate_revision || row.storage_bucket !== "insurance-docs"))) continue;
+    }
     if (["tax_invoice", "insurance_invoice"].includes(row.category)) {
       // A historical archive is not substituted for a different issued invoice.
       // If no authoritative PDF pointer binds this object, use the exact saved
@@ -186,11 +193,14 @@ export async function expandClaimEmailDocuments(input: {
       }
     }
     const attachment = input.storedAttachment(candidate);
-    stored.push({ ...attachment, kind: claimEmailMediaKind(row.category), defaultSelected: claimEmailPriority(claimEmailMediaKind(row.category)!), ...(checksum ? { sha256: checksum } : {}), category: row.category, sourceUpdatedAt: row.uploaded_at || row.created_at || null });
+    stored.push({ ...attachment,
+      ...(row.category === "claim_estimate" && row.storage_path.includes("/working-")
+        ? { estimateRevision: claim.claim_estimate_revision } : {}),
+      kind: claimEmailMediaKind(row.category), defaultSelected: claimEmailPriority(claimEmailMediaKind(row.category)!), ...(checksum ? { sha256: checksum } : {}), category: row.category, sourceUpdatedAt: row.uploaded_at || row.created_at || null });
   }
   const storedKind = (kind: string) => stored.some(file => file.kind === kind);
   const customer = record(entry.customer_snapshot), snapshot = record(entry.vehicle_snapshot);
-  const vehicleInfo = { id: vehicle.id, brand: vehicle.brand, model: vehicle.model, year: vehicle.year || snapshot.year, plate_number: vehicle.plate_number, vin_number: vehicle.vin_number || vehicle.vin || snapshot.vin };
+  const vehicleInfo = { id: vehicle.id, brand: vehicle.brand, model: vehicle.model, year: vehicle.year || snapshot.year, plate_number: vehicle.plate_number, plate_letters: vehicle.plate_letters, color: vehicle.color, vin_number: vehicle.vin_number || vehicle.vin || snapshot.vin };
   const customerInfo = { id: claim.customer_id, name: customer.name || "", phone: customer.phone || "" };
   for (const order of orders) {
     if (stored.some(file => file.kind === "work_order" && input.mediaRows.find(row => row.id === file.sourceId)?.work_order_id === order.id)) continue;
@@ -216,7 +226,34 @@ export async function expandClaimEmailDocuments(input: {
   }
   // A saved estimate source is enough to render it; never create/approve one.
   if (!storedKind("repair_estimate") && canonicalVisit && claimEstimateExists) {
-    const data = { estimateNumber: claim.claim_estimate_number || null, claimNumber: claim.claim_number, date: claim.estimate_date || claim.claim_estimate_generated_at || claim.created_at, insuranceCompany: claim.insurance_company || "", policyNumber: claim.policy_number || null, customerName: customerInfo.name, customerPhone: customerInfo.phone, vehicle: { make: vehicle.brand, model: vehicle.model, plate: `${vehicle.plate_number}/${vehicle.plate_letters}`, year: vehicleInfo.year, vin: vehicleInfo.vin_number }, estimationType: claim.estimation_type === "upl" ? "upl" : "lump_sum", lumpSumAmount: Number(claim.estimated_cost ?? claim.estimated_amount ?? 0), uplItems: array(claim.upl_items).map(item => ({ description: claimEmailSourceText(item.description, language, ""), quantity: Number(item.quantity) || 0, unit_price: Number(item.unit_price) || 0 })), approvedAmount: claim.approved_amount, deductibleAmount: Number(claim.deductible_amount) || 0, notes: claimEmailSourceText(claim.notes, language, ""), damagePhotos: [] };
+    const lumpSumAmount = Number(claim.estimated_cost ?? claim.estimated_amount ?? 0);
+    const snapshot = {
+      claim_number: claim.claim_number, insurance_company: claim.insurance_company, policy_number: claim.policy_number,
+      policy_expiry_date: claim.policy_expiry_date, incident_date: claim.incident_date, incident_location: claim.incident_location,
+      incident_description: claimEmailSourceText(claim.incident_description, language, ""),
+      adjuster_name: claim.adjuster_name, adjuster_phone: claim.adjuster_phone,
+      estimate_date: claim.estimate_date, created_at: claim.created_at, vehicle: vehicleInfo, customer: customerInfo,
+      vehicle_owner_name: claim.vehicle_owner_name, vehicle_owner_phone: claim.vehicle_owner_phone,
+      estimation_type: claim.estimation_type, estimated_cost: lumpSumAmount, approved_amount: claim.approved_amount,
+      deductible_amount: claim.deductible_amount, notes: claimEmailSourceText(claim.notes, language, ""),
+      upl_items: array(claim.upl_items).map(item => ({ description: claimEmailSourceText(item.description, language, ""),
+        quantity: Number(item.quantity) || 1, unit_price: Number(item.unit_price) || 0 })),
+    };
+    // Older tabs still render the flat payload. Keep it alongside the new snapshot.
+    const data = {
+      // Historical revisions can predate estimate numbering. Keep their original
+      // claim-reference renderer without assigning a new number during email.
+      estimateNumber: claim.claim_estimate_number || null, lumpSumAmount,
+      ...(claim.claim_estimate_number ? { snapshot } : {}),
+      claimNumber: snapshot.claim_number, date: snapshot.estimate_date || claim.claim_estimate_generated_at || snapshot.created_at,
+      insuranceCompany: snapshot.insurance_company || "", policyNumber: snapshot.policy_number || null,
+      customerName: customerInfo.name, customerPhone: customerInfo.phone,
+      vehicle: { make: vehicleInfo.brand, model: vehicleInfo.model, plate: `${vehicleInfo.plate_number}/${vehicleInfo.plate_letters}`,
+        year: vehicleInfo.year, vin: vehicleInfo.vin_number },
+      estimationType: snapshot.estimation_type === "upl" ? "upl" : "lump_sum",
+      uplItems: snapshot.upl_items, approvedAmount: snapshot.approved_amount,
+      deductibleAmount: Number(snapshot.deductible_amount) || 0, notes: snapshot.notes, damagePhotos: [],
+    };
     await descriptor("claim-estimate:" + claim.id, "repair_estimate", "insurance_claim_estimate", { id: claim.id, revision: claim.claim_estimate_revision, content_hash: claim.claim_estimate_content_hash, data }, "claim_estimate", data, "Repair-Estimate-" + (claim.claim_estimate_number || claim.claim_number), true);
   }
   const statusSummary: ClaimEmailSummaryField[] = [];

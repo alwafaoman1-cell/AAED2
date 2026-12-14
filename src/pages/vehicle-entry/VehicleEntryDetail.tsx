@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ChevronDown, ClipboardList, Download, Edit, ExternalLink, FileText, Loader2, Mail, MessageCircle, Printer, QrCode, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { PlateCopyButton } from "@/components/vehicle-entry/VehicleContactCopy";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/contexts/AuthContext";
+import { useCan } from "@/lib/rbac";
 import { queryKeys } from "@/lib/queryKeys";
 import { getTemplateSettingsAsync } from "@/lib/pdfGenerator";
 import { buildVehicleEntryHtml, currentVehicleEntrySignatures, getVehicleEntryPresence, getVehicleEntryVisitPurpose, getVehicleEntry, issueVehicleEntry, vehicleEntryStatusKey } from "@/lib/vehicleEntryService";
@@ -23,6 +25,7 @@ import VehicleCustomerPortalPanel from "@/components/vehicle-entry/VehicleCustom
 import VehicleCustomerMessageCenter from "@/components/vehicle-entry/VehicleCustomerMessageCenter";
 import { getVehicleEntryPrintSource } from "@/lib/vehicleEntryPrintSource";
 import ClaimEngineerEmailDialog from "@/components/insurance/ClaimEngineerEmailDialog";
+import VisitRepairEstimate from "@/components/insurance/VisitRepairEstimate";
 import { persistedEntryClaimId } from "@/lib/claimEngineerEmail";
 import { getVehicleVisitDetail } from "@/lib/vehicleVisitLifecycle";
 import { hasConfirmedVehicleEntryWorkOrderLink } from "@/lib/vehicleEntryWorkOrderLink";
@@ -44,10 +47,12 @@ function fmtDateTime(value?: string | null) {
 
 export default function VehicleEntryDetail() {
   const { id } = useParams(); const navigate = useNavigate(); const qc = useQueryClient();
+  const openRepairEstimate = useLocation().state?.openRepairEstimate === id;
   const { user, profile, hasRole } = useAuth();
   const { i18n, t } = useTranslation(); const { t: text } = useTranslation("vehicleVisitDetailWorkspace");
   const english = i18n.language.startsWith("en");
   const canCommunicate = hasRole("admin", "manager", "insurance", "supervisor");
+  const canAccessEstimates = useCan("Insurance/Claims", "Create/Edit", { strict: true });
   const [printing, setPrinting] = useState(false); const [previewing, setPreviewing] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false); const [printingSticker, setPrintingSticker] = useState(false);
   const [showEngineerEmail, setShowEngineerEmail] = useState(false); const [messagesOpen, setMessagesOpen] = useState(false);
@@ -144,7 +149,17 @@ export default function VehicleEntryDetail() {
     <header className="space-y-4 rounded-2xl border border-primary/20 bg-card p-4 shadow-sm sm:p-5">
       <div className="flex items-center justify-between gap-3"><Button variant="ghost" className="min-h-11 gap-2 px-2 text-muted-foreground" onClick={() => navigate("/vehicle-entry")}><ArrowRight className={`h-4 w-4 ${english ? "rotate-180" : ""}`} />{text("back")}</Button><span className="text-xs text-muted-foreground">{text("title")}</span></div>
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 space-y-2"><div className="flex flex-wrap items-center gap-2"><h1 dir="ltr" className="break-words text-2xl font-bold tracking-wide sm:text-3xl">{plate || text("unknown")}</h1><Badge variant={entry.status === "Issued" ? "default" : "secondary"}>{statusKey ? t(`vehicleEntry.statuses.${statusKey}`) : entry.status}</Badge></div><p className="text-base font-medium">{vehicleName || text("unknown")}</p><div className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className="font-medium">{customer.name || text("unknown")}</span>{customer.phone && <a className="min-h-11 content-center text-sm text-primary underline-offset-4 hover:underline" dir="ltr" href={`tel:${customer.phone}`}>{customer.phone}</a>}{canCommunicate && <Button className="min-h-11 gap-2 bg-emerald-700 text-white hover:bg-emerald-800" onClick={() => setMessagesOpen(true)}><MessageCircle className="h-4 w-4" />{text("whatsapp")}</Button>}</div></div>
+        <div className="min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1">
+              <h1 dir="ltr" className="min-w-0 break-words text-2xl font-bold tracking-wide sm:text-3xl">{plate || text("unknown")}</h1>
+              <PlateCopyButton vehicle={vehicle} />
+            </div>
+            <Badge variant={entry.status === "Issued" ? "default" : "secondary"}>{statusKey ? t(`vehicleEntry.statuses.${statusKey}`) : entry.status}</Badge>
+          </div>
+          <p className="text-base font-medium">{vehicleName || text("unknown")}</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className="font-medium">{customer.name || text("unknown")}</span>{customer.phone && <a className="min-h-11 content-center text-sm text-primary underline-offset-4 hover:underline" dir="ltr" href={`tel:${customer.phone}`}>{customer.phone}</a>}{canCommunicate && <Button className="min-h-11 gap-2 bg-emerald-700 text-white hover:bg-emerald-800" onClick={() => setMessagesOpen(true)}><MessageCircle className="h-4 w-4" />{text("whatsapp")}</Button>}</div>
+        </div>
         <div className="flex w-full gap-2 sm:w-auto"><Button variant="outline" className="min-h-11 flex-1 gap-2 sm:flex-none" disabled={previewing} onClick={() => void previewEntry()}>{previewing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}{intakeIncomplete ? t("vehicleIntakeWizard.preliminary.preview") : text("preview")}</Button><DropdownMenu dir={english ? "ltr" : "rtl"}><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 flex-1 gap-2 sm:flex-none"><ClipboardList className="h-4 w-4" />{text("documents")}<ChevronDown className="h-4 w-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="max-w-[calc(100vw-24px)] [&_[role=menuitem]]:min-h-11">
           <DropdownMenuItem disabled={printing} onSelect={() => void printEntry()}><Printer className="me-2 h-4 w-4" />{text("print")}</DropdownMenuItem>
           <DropdownMenuItem disabled={downloadingPdf} onSelect={() => void downloadEntry()}><Download className="me-2 h-4 w-4" />{t(intakeIncomplete ? "vehicleIntakeWizard.preliminary.download" : "vehicleEntry.downloadPdf")}</DropdownMenuItem>
@@ -157,6 +172,17 @@ export default function VehicleEntryDetail() {
           {!intakeIncomplete && entry.status === "Draft" && <DropdownMenuItem disabled={issueMutation.isPending} onSelect={() => issueMutation.mutate()}><ShieldCheck className="me-2 h-4 w-4" />{text("issue")}</DropdownMenuItem>}
         </DropdownMenuContent></DropdownMenu></div>
       </div>
+      {canCommunicate && canAccessEstimates && profile?.tenant_id && profile.tenant_id === entry.tenant_id && (
+        <VisitRepairEstimate key={`${entry.id}:${linkedClaimId}:${profile.tenant_id}`}
+          tenantId={profile.tenant_id} entryId={entry.id} vehicleId={entry.vehicle_id} claimId={linkedClaimId}
+          sourceEntryId={reviewContext.data?.source_entry_id} userId={user?.id}
+          initialOpen={openRepairEstimate}
+          allowWrite={hasRole("admin", "manager", "insurance")}
+          blocked={!visit.isSuccess || (isVehicleReviewVisit(entry) && !reviewContext.isSuccess)
+            || !!((entry.insurance_claim_id || entry.converted_claim_id) && !engineerClaimId)
+            || !!(linkedEntry.__inferredClaimLink || persistedEntryClaimId(linkedEntry) !== engineerClaimId)}
+          onSend={engineerClaimId ? () => setShowEngineerEmail(true) : undefined} />
+      )}
       <dl className={`grid grid-cols-2 gap-x-4 border-t pt-2 ${preliminary ? "lg:grid-cols-5" : "sm:grid-cols-4"}`}><VisitField label={text("visitNumber")} value={entry.entry_number} />{preliminary && <VisitField label={t("vehicleIntakeWizard.preliminary.timing")} value={observationDate} />}<VisitField label={preliminary ? t("vehicleIntakeWizard.preliminary.actualArrival") : text("arrival")} value={arrival} /><VisitField label={text("location")} value={<Badge variant="outline">{locationLabel}</Badge>} /><VisitField label={text("stage")} value={visit.data ? t(`vehicleVisit.${visit.data.stage}`) : visit.isError ? text("reviewLocation") : text("loading")} /></dl>
       {!intakeIncomplete && <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs"><Badge variant="outline">{text("revision", { revision: entry.intake_revision || 1 })}</Badge><Badge variant="outline">{text(signer ? "signed" : "unsigned")}</Badge><button type="button" className="min-h-11 text-start text-primary underline-offset-4 hover:underline" onClick={() => setTab("media")}>{text("receipt")} · {currentReceipt ? `${currentReceipt.receipt_number} · ${text(`receipt_${currentReceipt.status}`)}` : receipt.isError || receiptPermissions.isError ? text("receiptUnavailable") : !receiptAccess ? text("unknown") : receipt.isPending ? text("loading") : text("receiptNone")}</button></div>}
     </header>
